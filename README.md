@@ -86,6 +86,7 @@ Ame checks file identity and SHA-256 signatures and records each operation in th
 
 ## Back up and restore
 
+<<<<<<< HEAD
 1. Choose the source and an existing writable destination outside the source. Preview the dated folder, byte count and skipped items.
 2. Confirm **Create** or use `--apply`. Ame creates a unique folder such as `Documents-2026-12-18_18-00-00.incomplete`. It copies regular files, hidden files and empty directories with ordinary permissions and timestamps. Symbolic links and special files are listed and skipped.
 3. Wait for the final name without `.incomplete`. If a copy stops or files change, inspect the reported incomplete folder and start a new backup. Previous backups are never overwritten.
@@ -108,3 +109,6 @@ Removal leaves your files, backups, cleanup history, preferences and the origina
 From the repository root, run `python3 -m unittest discover -v`. Tests use temporary homes. The four desktop tests are opt-in. Run `AME_TEST_GUI=1 dbus-run-session -- python3 -m unittest tests.test_gui -v` on a disposable graphical display.
 
 This build is for local testing. Before public distribution, confirm the project license and mascot rights with the owner, check the package and command names, and replace the local source and checksum placeholder with a published versioned archive and a verified SHA-256 digest. Regenerate metadata with `makepkg --printsrcinfo > .SRCINFO` in `packaging/arch`. Publishing requires separate authorization.
+=======
+Tests use temporary folders, not your personal files.
+>>>>>>> fa6b355 (update)
