@@ -10,7 +10,40 @@ from .core.organizer import apply_moves, plan_moves, plan_undo, undo_moves
 from .widgets import Page, actions, button, clear, folder_row, group, label, listing, row
 
 
-class Organizer(Page):
+class BatchPage(Page):
+    def undo(self):
+        self.window.work("Checking cleanup history", plan_undo, self.confirm_undo)
+
+    def confirm_undo(self, plan):
+        if not plan:
+            self.window.toast("No cleanup to undo.")
+            return
+        preview = listing(plan, lambda item: row(str(item.destination), f"Restore to {item.source}"))
+        scroll = Gtk.ScrolledWindow(child=preview, min_content_height=170,
+                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.window.confirm("Undo last file batch?", f"Restore {len(plan)} file(s) to their original locations.",
+                            "Restore", lambda: self.execute(plan, True), scroll)
+
+    def execute(self, plan, undo):
+        operation = undo_moves if undo else apply_moves
+        self.window.work("Restoring files" if undo else "Moving files",
+                         lambda job: operation(plan, job), lambda result: self.finished(result, undo))
+
+    def finished(self, result, undo, *, renamed=False):
+        clear(self.results)
+        action = "restored" if undo else "renamed" if renamed else "moved"
+        status = "Cancelled. " if result.cancelled else "Stopped. " if result.error else ""
+        self.results.append(label(f"{status}{len(result.completed)} file(s) {action}", "title-3"))
+        if result.warning:
+            self.results.append(label(result.warning, "warning"))
+        if result.error:
+            self.results.append(label(f"{result.error}\nReview the files before trying again.", "warning"))
+        if result.completed:
+            self.results.append(listing(result.completed, lambda item: row(
+                item.source.name, str(item.source if undo else item.destination))))
+
+
+class Organizer(BatchPage):
     def __init__(self, window):
         super().__init__(window)
         self.folder = window.settings.organizer_folder or Path.home() / "Downloads"
@@ -78,37 +111,6 @@ class Organizer(Page):
         self.window.confirm(f"Move {len(selected)} file(s)?",
                             "Check the destinations before moving these files.",
                             "Move", lambda: self.execute(selected, False), scroll)
-
-    def undo(self):
-        self.window.work("Checking cleanup history", plan_undo, self.confirm_undo)
-
-    def confirm_undo(self, plan):
-        if not plan:
-            self.window.toast("No cleanup to undo.")
-            return
-        preview = listing(plan, lambda item: row(str(item.destination), f"Restore to {item.source}"))
-        scroll = Gtk.ScrolledWindow(child=preview, min_content_height=170,
-                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.window.confirm("Undo last cleanup?", f"Restore {len(plan)} file(s) to their original locations.",
-                            "Restore", lambda: self.execute(plan, True), scroll)
-
-    def execute(self, plan, undo):
-        operation = undo_moves if undo else apply_moves
-        self.window.work("Restoring files" if undo else "Moving files",
-                         lambda job: operation(plan, job), lambda result: self.finished(result, undo))
-
-    def finished(self, result, undo):
-        clear(self.results)
-        action = "restored" if undo else "moved"
-        status = "Cancelled. " if result.cancelled else "Stopped. " if result.error else ""
-        self.results.append(label(f"{status}{len(result.completed)} file(s) {action}", "title-3"))
-        if result.warning:
-            self.results.append(label(result.warning, "warning"))
-        if result.error:
-            self.results.append(label(f"{result.error}\nReview the files before trying again.", "warning"))
-        if result.completed:
-            self.results.append(listing(result.completed, lambda item: row(
-                item.source.name, str(item.source if undo else item.destination))))
 
 
 class Backup(Page):

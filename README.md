@@ -2,7 +2,7 @@
 
 <img src="assets/ame-profile.png" alt="Ame mascot" align="right" width="112">
 
-**v0.3.0 · Local Arch Linux build**
+**v0.4.0 · Local Arch Linux build**
 
 Find recent downloads, organize files, compare folder sizes, make browsable backups and inspect systemd services. The GTK 4 app and the `ame` command use the same local file operations. No daemon, account, network connection or administrator access is needed at runtime.
 
@@ -33,17 +33,17 @@ From the repository root, create a local source archive with GNU tar. This inclu
 
 ```bash
 tar --exclude=__pycache__ --exclude='*.egg-info' \
-  --transform='flags=r;s,^,ame-toolkit-0.3.0/,' \
-  -czf packaging/arch/ame-toolkit-0.3.0.tar.gz \
+  --transform='flags=r;s,^,ame-toolkit-0.4.0/,' \
+  -czf packaging/arch/ame-toolkit-0.4.0.tar.gz \
   README.md pyproject.toml organizer.py src tests data assets/ame-profile.png
 cd packaging/arch
 makepkg --cleanbuild --force
-sudo pacman -U ./ame-toolkit-0.3.0-1-any.pkg.tar.zst
+sudo pacman -U ./ame-toolkit-0.4.0-1-any.pkg.tar.zst
 ```
 
 Run `makepkg` as your regular user. The check phase runs unit tests and validates the desktop and AppStream files. Only use this recipe with your own trusted checkout. It skips the checksum for the locally generated source archive.
 
-Open **Ame Toolkit** from the app launcher or run `ame`. Home shows storage and the most recent cleanup when there is history. Use **Ctrl+1** through **Ctrl+9** to switch pages in sidebar order. **Ctrl+,** opens Settings. On a narrow window, use the sidebar button or **F9**. **Esc** cancels a running job between files. **Ctrl+Q** closes the window.
+Open **Ame Toolkit** from the app launcher or run `ame`. Home shows storage and the most recent cleanup when there is history. Use **Ctrl+1** through **Ctrl+9** to switch pages in sidebar order. **Ctrl+D** opens Duplicates, **Ctrl+R** opens Batch Rename and **Ctrl+,** opens Settings. On a narrow window, use the sidebar button or **F9**. **Esc** cancels a running job between files. **Ctrl+Q** closes the window.
 
 ## Use the command line
 
@@ -66,6 +66,10 @@ ame notes mockup
 ame notes --show 1
 ame projects --add ~/Projects/ame-organizer
 ame projects --status ~/Projects/ame-organizer
+ame duplicates ~/Downloads
+ame duplicates ~/Pictures --hidden
+ame rename ~/Pictures --prefix trip- --number
+ame rename ~/Pictures --replace draft final --suffix=-reviewed --apply
 ame backup ~/Documents /mnt/Archive  # Preview an existing destination
 ame backup ~/Documents /mnt/Archive --apply
 ```
@@ -73,6 +77,14 @@ ame backup ~/Documents /mnt/Archive --apply
 **Recent Files** sorts by modification time, searches recursively and skips hidden paths and symbolic links. Activate a result in the app to open it with the desktop's default application.
 
 **Storage** includes hidden files, skips symbolic links and reports partial results for unreadable paths. Folder sizes sum logical file lengths, including each hard-linked name. They can differ from allocated disk space.
+
+## Find duplicates and rename files
+
+**Duplicates** compares nonempty regular files recursively. It skips links and hidden entries by default and counts hard-linked names once. Only files with matching lengths need a SHA-256 digest. Expand a group to open its containing folders. The size estimate counts logical bytes in extra copies. The scan never removes anything.
+
+**Batch Rename** changes regular filenames directly inside one folder. Search text is literal and case-sensitive. It filters the matching stems before prefix, numbering and suffix rules are applied. The last extension stays intact. Numbers follow the sorted preview order, even if you select a subset. Hidden files, links and subfolders stay unchanged.
+
+The desktop preview flags conflicts and supports selecting individual changes. The CLI previews by default and rejects the entire `--apply` request if any names conflict. Names in use, including those involved in swaps, stay reserved. Renames use the same signature checks and recovery history as organizer moves. **Undo last file batch** or `ame organize --undo` previews the most recent eligible batch across both tools. Check the displayed paths before confirming.
 
 ## Notes and projects
 
@@ -86,7 +98,7 @@ Notes and shortcut paths live in `$XDG_DATA_HOME/ame-toolkit/workspace.sqlite3`,
 
 **Services** lists the systemd service units currently known to the system or user manager. Search by unit name or description, filter by active state and refresh on demand. Each row includes the active state, substate and load state. The viewer uses a fixed, read-only `systemctl list-units` command with a five-second timeout. No administrator privileges are needed. The other tools work without systemd.
 
-**Activity** shows organizer, undo and backup operations, newest first. Select an entry for its result, file counts, paths and any error. Organizer and undo details show the current state of each file in the related batch. Older batches appear with unknown dates. Use `ame history --kind organize|undo|backup` with one kind at a time. The default is 20 operations.
+**Activity** shows organizer, rename, undo and backup operations, newest first. Select an entry for its result, file counts, paths and any error. Organizer and undo details show the current state of each file in the related batch. Older batches appear with unknown dates. Use `ame history --kind organize|rename|undo|backup` with one kind at a time. The default is 20 operations.
 
 Operation summaries are stored locally in a separate table in the original cleanup database. Reads and previews leave no activity entry. An interrupted process may leave recovery records without a summary. Backing up a folder that contains the database skips logging to preserve the source.
 

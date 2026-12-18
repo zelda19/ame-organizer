@@ -87,7 +87,7 @@ class Services(Page):
 class Activity(Page):
     def __init__(self, window):
         super().__init__(window)
-        self.kind = chooser("Activity", ["All", "Organizer", "Undo", "Backup"])
+        self.kind = chooser("Activity", ["All", "Organizer", "Undo", "Backup", "Batch rename"])
         self.kind.connect("notify::selected", lambda *_: self.enter())
         self.body.append(group(self.kind))
         self.body.append(actions(button("_Refresh", self.enter, True)))
@@ -99,7 +99,7 @@ class Activity(Page):
         self.load()
 
     def load(self):
-        kind = (None, "organize", "undo", "backup")[self.kind.get_selected()]
+        kind = (None, "organize", "undo", "backup", "rename")[self.kind.get_selected()]
         limit = self.limit + 1
         self.window.work("Reading activity", lambda job: history(limit, kind, job), self.display)
 
@@ -110,7 +110,7 @@ class Activity(Page):
     def display(self, events):
         clear(self.results)
         if not events:
-            self.results.append(label("No activity recorded for this selection. Previews stay private."))
+            self.results.append(label("No activity recorded for this selection. Previews are not recorded."))
             return
         self.results.append(listing(events[:self.limit], self.event_row))
         if len(events) > self.limit:
@@ -118,7 +118,7 @@ class Activity(Page):
 
     def event_row(self, event):
         icon = {"organize": "folder-download", "undo": "edit-undo",
-                "backup": "drive-removable-media"}[event.kind]
+                "backup": "drive-removable-media", "rename": "document-edit"}[event.kind]
         lines = [event.date]
         if event.timestamp is not None:
             lines.append(event.summary)

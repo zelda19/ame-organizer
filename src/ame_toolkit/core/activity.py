@@ -81,11 +81,11 @@ class Activity:
 
     @property
     def title(self) -> str:
-        return {"organize": "Organizer", "undo": "Undo", "backup": "Backup"}[self.kind]
+        return {"organize": "Organizer", "undo": "Undo", "backup": "Backup", "rename": "Batch rename"}[self.kind]
 
     @property
     def summary(self) -> str:
-        verb = {"organize": "moved", "undo": "restored", "backup": "copied"}[self.kind]
+        verb = {"organize": "moved", "undo": "restored", "backup": "copied", "rename": "renamed"}[self.kind]
         count = f"{self.completed} of {self.total} {verb}"
         if self.skipped:
             count += f" · {self.skipped} skipped"
@@ -103,7 +103,7 @@ def _legacy_batches(db, has_events: bool, limit: int, job: Job):
     # Earlier versions recorded file modification times, never cleanup times.
     # Use insertion order and the current states for batches without an event.
     missing = """WHERE NOT EXISTS (
-        SELECT 1 FROM activity a WHERE a.kind='organize' AND a.batch=m.batch
+        SELECT 1 FROM activity a WHERE a.kind IN ('organize', 'rename') AND a.batch=m.batch
     )""" if has_events else ""
     rows = db.execute(f"""
         SELECT batch, min(source), count(*), sum(state='moved'), sum(state='undone'),

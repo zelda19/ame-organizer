@@ -217,6 +217,46 @@ def show_projects(args):
     return 0
 
 
+def show_duplicates(args):
+    from .core.duplicates import duplicates
+    from .core.inspect import format_size
+
+    report = duplicates(args.folder, args.hidden)
+    for group in report.groups:
+        print(f"{len(group.files)} copies · {format_size(group.size)} each")
+        for path in group.files:
+            print(f"  {path}")
+    print(f"{report.scanned} files scanned · {len(report.groups)} groups · "
+          f"{format_size(report.extra_bytes)} in extra copies")
+    for warning in report.warnings:
+        print(f"Partial results: {warning}", file=sys.stderr)
+    return int(bool(report.warnings))
+
+
+def rename_files(args):
+    from .core.rename import RenameRule, apply_renames, plan_renames
+
+    find, replacement = args.replace or ("", "")
+    rule = RenameRule(args.prefix, args.suffix, find, replacement, args.number)
+    plan = plan_renames(args.folder, rule)
+    for item in plan:
+        conflict = f" [{item.conflict}]" if item.conflict else ""
+        print(f"{item.move.source.name} → {item.move.destination.name}{conflict}")
+    if not args.apply:
+        print(f"Preview: {len(plan)} file(s). Nothing changed.")
+        return 0
+    result = execute(apply_renames, plan)
+    print(f"Renamed: {len(result.completed)} file(s).")
+    if result.warning:
+        print(result.warning, file=sys.stderr)
+    if result.error:
+        raise ValueError(result.error)
+    if result.cancelled:
+        print("Cancelled. Completed changes are recorded.")
+        return 130
+    return 0
+
+
 def dispatch(parser, argv):
     args = parser.parse_args(argv)
     errors = (OSError, ValueError)
@@ -268,7 +308,7 @@ def main():
     units.add_argument("query", nargs="?", default="", help="Search unit names and descriptions")
     units.set_defaults(run=show_services, user=False)
     history = commands.add_parser("history", help="Review organizer, undo and backup activity")
-    history.add_argument("--kind", choices=("organize", "undo", "backup"))
+    history.add_argument("--kind", choices=("organize", "undo", "backup", "rename"))
     history.add_argument("--limit", type=positive, default=20, help="Number of recent operations (default 20)")
     history.add_argument("--details", action="store_true", help="Show paths and current cleanup states")
     history.set_defaults(run=show_history)
@@ -283,4 +323,16 @@ def main():
     action.add_argument("--add", type=Path, metavar="FOLDER", help="Save a project shortcut")
     action.add_argument("--status", type=Path, metavar="FOLDER", help="Inspect a trusted Git checkout")
     projects.set_defaults(run=show_projects)
+    duplicates = commands.add_parser("duplicates", help="Find duplicate files by size and SHA-256")
+    duplicates.add_argument("folder", type=Path)
+    duplicates.add_argument("--hidden", action="store_true", help="Include hidden files and folders")
+    duplicates.set_defaults(run=show_duplicates)
+    rename = commands.add_parser("rename", help="Preview batch filename changes")
+    rename.add_argument("folder", type=Path)
+    rename.add_argument("--prefix", default="")
+    rename.add_argument("--suffix", default="")
+    rename.add_argument("--replace", nargs=2, metavar=("FIND", "REPLACEMENT"))
+    rename.add_argument("--number", action="store_true", help="Number matching files in filename order")
+    rename.add_argument("--apply", action="store_true", help="Apply all changes if no names conflict")
+    rename.set_defaults(run=rename_files)
     return dispatch(parser, sys.argv[1:])

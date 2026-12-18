@@ -20,6 +20,10 @@
   <provides><binary>ame</binary></provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.0" date="2026-12-18" type="development">
+      <description><p>Find duplicate files and preview or undo batch filename changes.</p></description>
+    </release>
+    
     <release version="0.3.0" date="2026-12-18" type="development">
       <description><p>Write quick notes, save project shortcuts and inspect local Git status.</p></description>
     </release>

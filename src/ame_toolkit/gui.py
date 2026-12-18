@@ -31,6 +31,7 @@ class Window(Adw.ApplicationWindow):
         from .operations import Organizer, Backup
         from .monitor import Activity, Services
         from .workspace import Notes, Projects
+        from .filetools import Duplicates, Rename
 
         super().__init__(application=app, title="Ame Toolkit", icon_name=APP_ID,
                          default_width=960, default_height=710, width_request=300, height_request=340)
@@ -75,15 +76,16 @@ class Window(Adw.ApplicationWindow):
             ("Recent Files", "document-open-recent", Recent), ("Storage", "drive-harddisk", Storage),
             ("Backup", "drive-removable-media", Backup), ("Services", "system-run", Services),
             ("Activity", "view-list", Activity), ("Quick Notes", "document-edit", Notes),
-            ("Projects", "folder-projects", Projects), ("Settings", "preferences-system", Preferences)
+            ("Projects", "folder-projects", Projects), ("Duplicates", "edit-copy", Duplicates),
+            ("Batch Rename", "document-properties", Rename), ("Settings", "preferences-system", Preferences)
         ), start=1):
             self.pages[name] = page(self)
             self.stack.add_named(self.pages[name], name)
             box = Gtk.Box(spacing=12, margin_top=6, margin_bottom=6)
             box.append(Gtk.Image(icon_name=f"{icon}-symbolic"))
             box.append(Gtk.Label(label=name))
-            key = "comma" if name == "Settings" else str(index)
-            shortcut = "," if key == "comma" else key
+            key = {"Settings": "comma", "Duplicates": "d", "Batch Rename": "r"}.get(name, str(index))
+            shortcut = "," if key == "comma" else key.upper()
             item = Gtk.ListBoxRow(child=box, tooltip_text=f"{name} (Ctrl+{shortcut})")
             self.nav.append(item)
             self.rows[name] = item

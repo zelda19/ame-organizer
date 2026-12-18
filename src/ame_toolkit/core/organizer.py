@@ -200,8 +200,8 @@ def _move_files(moves, batch, job, completed):
             linked[move.metadata] = (*move.metadata[:4], destination.lstat().st_ctime_ns)
 
 
-def apply_moves(moves: tuple[Move, ...], job: Job | None = None) -> MoveResult:
-    return _execute(moves, job or Job(), undo=False)
+def apply_moves(moves: tuple[Move, ...], job: Job | None = None, *, rename=False) -> MoveResult:
+    return _execute(moves, job or Job(), kind="rename" if rename else "organize")
 
 
 def restore_step(entry: sqlite3.Row) -> Restore:
@@ -272,12 +272,13 @@ def _restore_files(plan, job, completed):
 
 
 def undo_moves(plan: tuple[Restore, ...], job: Job | None = None) -> MoveResult:
-    return _execute(plan, job or Job(), undo=True)
+    return _execute(plan, job or Job(), kind="undo")
 
 
-def _execute(plan, job: Job, *, undo: bool) -> MoveResult:
+def _execute(plan, job: Job, *, kind: str) -> MoveResult:
     if not plan:
         return MoveResult(())
+    undo = kind == "undo"
     batch = plan[0].batch if undo else uuid.uuid4().hex
     completed = []
     cancelled = False
@@ -294,7 +295,7 @@ def _execute(plan, job: Job, *, undo: bool) -> MoveResult:
             except (OSError, ValueError, sqlite3.Error) as problem:
                 error = str(problem)
             warning = record_activity(
-                "undo" if undo else "organize", plan[0].source.parent,
+                kind, plan[0].source.parent,
                 completed=len(completed), total=len(plan), error=error,
                 cancelled=cancelled, batch=batch,
             )
