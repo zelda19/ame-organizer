@@ -42,6 +42,12 @@ class BackupTests(Sandbox):
         self.assertEqual(stat.S_IMODE(copied.stat().st_mode), 0o640)
         self.assertFalse(copied.samefile(self.file))
 
+    def test_single_file_byte_and_omission_in_preview(self):
+        folder = self.source / "empty"
+        (folder / "file").write_bytes(b"x")
+        (folder / "alias").symlink_to("file")
+        self.assertIn("1 file, 1 byte, 1 omission\n", self.ame("backup", folder, self.dest))
+
     def test_resolves_destination_aliases_and_requires_writable_directory(self):
         from ame_toolkit.core.backup import plan_backup
         alias = self.home / "alias"

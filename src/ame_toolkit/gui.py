@@ -29,6 +29,9 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         from .pages import Home, Recent, Storage, Preferences
         from .operations import Organizer, Backup
+        from .monitor import Activity, Services
+        from .workspace import Notes, Projects
+        from .filetools import Duplicates, Rename
 
         super().__init__(application=app, title="Ame Toolkit", icon_name=APP_ID,
                          default_width=960, default_height=710, width_request=300, height_request=340)
@@ -71,18 +74,25 @@ class Window(Adw.ApplicationWindow):
         for index, (name, icon, page) in enumerate((
             ("Home", "go-home", Home), ("Organizer", "folder-download", Organizer),
             ("Recent Files", "document-open-recent", Recent), ("Storage", "drive-harddisk", Storage),
-            ("Backup", "drive-removable-media", Backup), ("Settings", "preferences-system", Preferences)
+            ("Backup", "drive-removable-media", Backup), ("Services", "system-run", Services),
+            ("Activity", "view-list", Activity), ("Quick Notes", "document-edit", Notes),
+            ("Projects", "folder-projects", Projects), ("Duplicates", "edit-copy", Duplicates),
+            ("Batch Rename", "document-properties", Rename), ("Settings", "preferences-system", Preferences)
         ), start=1):
             self.pages[name] = page(self)
             self.stack.add_named(self.pages[name], name)
             box = Gtk.Box(spacing=12, margin_top=6, margin_bottom=6)
             box.append(Gtk.Image(icon_name=f"{icon}-symbolic"))
             box.append(Gtk.Label(label=name))
-            item = Gtk.ListBoxRow(child=box, tooltip_text=f"{name} (Ctrl+{index})")
+            key = {"Settings": "comma", "Duplicates": "d", "Batch Rename": "r"}.get(name, str(index))
+            shortcut = "," if key == "comma" else key.upper()
+            item = Gtk.ListBoxRow(child=box, tooltip_text=f"{name} (Ctrl+{shortcut})")
             self.nav.append(item)
             self.rows[name] = item
-            self.shortcut(f"page{index}", f"<Control>{index}", lambda n=name: self.navigate(n))
+            self.shortcut(f"page{index}", f"<Control>{key}", lambda n=name: self.navigate(n))
         self.nav.connect("row-activated", lambda _, item: self.navigate(list(self.pages)[item.get_index()]))
+        for name in ("Services", "Quick Notes", "Duplicates", "Settings"):
+            self.rows[name].set_margin_top(10)
         self.shortcut("sidebar", "F9", self.toggle_sidebar)
         self.shortcut("close", "<Control>q", self.close)
         self.shortcut("cancel", "Escape", self.cancel)
@@ -122,7 +132,7 @@ class Window(Adw.ApplicationWindow):
         self.split.set_show_sidebar(not collapsed)
 
     def navigate(self, name):
-        if self.job:
+        if self.job or self.get_visible_dialog():
             return
         self.nav.select_row(self.rows[name])
         self.header.set_title(name)
@@ -139,7 +149,7 @@ class Window(Adw.ApplicationWindow):
         dialog.add_response("close", "Close")
         dialog.present(self)
 
-    def confirm(self, heading, text, approve, action, extra=None):
+    def confirm(self, heading, text, approve, action, extra=None, *, destructive=False):
         dialog = Adw.AlertDialog(heading=heading, body=text, body_use_markup=False)
         if extra:
             dialog.set_extra_child(extra)
@@ -147,7 +157,8 @@ class Window(Adw.ApplicationWindow):
         dialog.add_response("approve", approve)
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
-        dialog.set_response_appearance("approve", Adw.ResponseAppearance.SUGGESTED)
+        appearance = Adw.ResponseAppearance.DESTRUCTIVE if destructive else Adw.ResponseAppearance.SUGGESTED
+        dialog.set_response_appearance("approve", appearance)
 
         def respond(_, response):
             if response == "approve":
@@ -159,6 +170,9 @@ class Window(Adw.ApplicationWindow):
         dialog.present(self)
 
     def closing(self, *_):
+        if dialog := self.get_visible_dialog():
+            dialog.close()
+            return True
         if self.job:
             self.cancel()
             self.toast("Stopping safely. Close again when the operation finishes.")

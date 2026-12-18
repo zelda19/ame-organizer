@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import stat
 
+from .activity import record_activity
 from .jobs import Cancelled, Job, writer
 
 
@@ -51,6 +52,7 @@ class BackupResult:
     copied: int = 0
     error: str | None = None
     cancelled: bool = False
+    warning: str | None = None
 
 
 _DIR = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
@@ -190,28 +192,40 @@ def copy_tree(plan: BackupPlan, source: int, target: int, job: Job, result: Back
                 preserve(fd, item)
 
 
+def _create_backup(plan: BackupPlan, job: Job, result: BackupResult):
+    with open_root(plan.target.parent) as parent:
+        if destination_id(os.fstat(parent)) != plan.destination_id:
+            raise ValueError("Destination changed. Preview the backup again.")
+        if plan.target.parent.resolve(strict=True) != plan.target.parent:
+            raise ValueError("Destination now uses a symbolic link.")
+        if os.path.lexists(plan.target):
+            raise ValueError("Backup name already exists. Preview the backup again.")
+        os.mkdir(plan.incomplete.name, 0o700, dir_fd=parent)
+        result.location = plan.incomplete
+        with open_root(plan.source) as source, directory(parent, Path(plan.incomplete.name)) as target:
+            copy_tree(plan, source, target, job, result)
+            job.check()
+            if not os.path.samestat(os.fstat(target), plan.incomplete.lstat()):
+                raise ValueError("Backup folder changed during copy.")
+            publish(parent, plan)
+            result.location = plan.target
+
+
 def apply_backup(plan: BackupPlan, job: Job | None = None) -> BackupResult:
-    job = job or Job()
     result = BackupResult()
     try:
-        with writer(), open_root(plan.target.parent) as parent:
-            if destination_id(os.fstat(parent)) != plan.destination_id:
-                raise ValueError("Destination changed. Preview the backup again.")
-            if plan.target.parent.resolve(strict=True) != plan.target.parent:
-                raise ValueError("Destination now uses a symbolic link.")
-            if os.path.lexists(plan.target):
-                raise ValueError("Backup name already exists. Preview the backup again.")
-            os.mkdir(plan.incomplete.name, 0o700, dir_fd=parent)
-            result.location = plan.incomplete
-            with open_root(plan.source) as source, directory(parent, Path(plan.incomplete.name)) as target:
-                copy_tree(plan, source, target, job, result)
-                job.check()
-                if not os.path.samestat(os.fstat(target), plan.incomplete.lstat()):
-                    raise ValueError("Backup folder changed during copy.")
-                publish(parent, plan)
-                result.location = plan.target
-    except (Cancelled, KeyboardInterrupt):
-        result.cancelled = True
+        with writer():
+            try:
+                _create_backup(plan, job or Job(), result)
+            except (Cancelled, KeyboardInterrupt):
+                result.cancelled = True
+            except (OSError, ValueError) as error:
+                result.error = str(error)
+            result.warning = record_activity(
+                "backup", plan.source, target=result.location, completed=result.copied,
+                total=plan.count, error=result.error, cancelled=result.cancelled,
+                skipped=len(plan.omissions),
+            )
     except (OSError, ValueError) as error:
         result.error = str(error)
     return result

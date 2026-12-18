@@ -10,6 +10,7 @@ import sqlite3
 import stat
 import uuid
 
+from .activity import check_directory, history_path, open_history, record_activity
 from .jobs import Cancelled, Job, writer
 
 
@@ -36,6 +37,7 @@ class Restore:
     entry_id: int
     signature: tuple[int, int, int, int, str]
     action: str
+    batch: str
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,7 @@ class MoveResult:
     completed: tuple[Move | Restore, ...]
     error: str | None = None
     cancelled: bool = False
+    warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -52,18 +55,6 @@ class Batch:
     pending: int
     undone: int
     failed: int
-
-
-def check_directory(directory: Path) -> tuple[Path, int, int]:
-    for path in (*reversed(directory.parents), directory):
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            break
-        if not stat.S_ISDIR(info.st_mode):
-            raise ValueError(f"Unsafe destination directory: {path}")
-        anchor = path, info.st_dev, info.st_ino
-    return anchor
 
 
 def metadata(info: os.stat_result):
@@ -135,43 +126,6 @@ def file_signature(path: Path):
     return (*metadata(info)[:4], digest)
 
 
-def history_path() -> Path:
-    return Path.home() / ".local/state/ame-organizer/history.sqlite3"
-
-
-def open_history(path: Path, *, readonly=False):
-    check_directory(path.parent)
-    if os.path.lexists(path) and not stat.S_ISREG(path.lstat().st_mode):
-        raise ValueError(f"Unsafe history file: {path}")
-    if readonly:
-        history = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
-        history.row_factory = sqlite3.Row
-        return history
-    path.parent.mkdir(parents=True, exist_ok=True)
-    history = sqlite3.connect(path)
-    try:
-        history.row_factory = sqlite3.Row
-        history.execute("""
-            CREATE TABLE IF NOT EXISTS moves (
-                id INTEGER PRIMARY KEY,
-                batch TEXT NOT NULL,
-                source TEXT NOT NULL,
-                destination TEXT NOT NULL,
-                device INTEGER NOT NULL,
-                inode INTEGER NOT NULL,
-                size INTEGER NOT NULL,
-                mtime INTEGER NOT NULL,
-                digest TEXT NOT NULL,
-                state TEXT NOT NULL
-            )
-        """)
-        history.commit()
-    except BaseException:
-        history.close()
-        raise
-    return history
-
-
 def latest_batch() -> Batch | None:
     path = history_path()
     check_directory(path.parent)
@@ -211,51 +165,43 @@ def record_state(history, entry, state):
     history.commit()
 
 
-def apply_moves(moves: tuple[Move, ...], job: Job | None = None) -> MoveResult:
-    job = job or Job()
-    completed = []
-    if not moves:
-        return MoveResult(())
-    try:
-        with writer():
-            for move in moves:
-                job.check()
-                check_move(move, move.metadata)
-            linked = {}
-            batch = uuid.uuid4().hex
-            with closing(open_history(history_path())) as history:
-                for move in moves:
-                    source, destination = move.source, move.destination
-                    job.step(len(completed), len(moves), source)
-                    # Making and removing a hard link changes ctime for sibling names too.
-                    expected = linked.get(move.metadata, move.metadata)
-                    check_move(move, expected)
-                    signature = file_signature(source)
-                    check_move(move, expected)
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    entry = history.execute(
-                        """INSERT INTO moves
-                           (batch, source, destination, device, inode, size, mtime, digest, state)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
-                        (batch, str(source), str(destination), *signature),
-                    ).lastrowid
-                    # Save intent before changing files, so interrupted moves are recoverable.
-                    history.commit()
-                    try:
-                        os.link(source, destination, follow_symlinks=False)
-                    except OSError:
-                        record_state(history, entry, "failed")
-                        raise
-                    verify_link(source, destination, signature)
-                    source.unlink()
-                    completed.append(move)
-                    record_state(history, entry, "moved")
-                    linked[move.metadata] = (*move.metadata[:4], destination.lstat().st_ctime_ns)
-    except Cancelled:
-        return MoveResult(tuple(completed), cancelled=True)
-    except (OSError, ValueError, sqlite3.Error) as error:
-        return MoveResult(tuple(completed), str(error))
-    return MoveResult(tuple(completed))
+def _move_files(moves, batch, job, completed):
+    for move in moves:
+        job.check()
+        check_move(move, move.metadata)
+    linked = {}
+    with closing(open_history(history_path())) as history:
+        for move in moves:
+            source, destination = move.source, move.destination
+            job.step(len(completed), len(moves), source)
+            # Making and removing a hard link changes ctime for sibling names too.
+            expected = linked.get(move.metadata, move.metadata)
+            check_move(move, expected)
+            signature = file_signature(source)
+            check_move(move, expected)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            entry = history.execute(
+                """INSERT INTO moves
+                   (batch, source, destination, device, inode, size, mtime, digest, state)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                (batch, str(source), str(destination), *signature),
+            ).lastrowid
+            # Save intent before changing files, so interrupted moves are recoverable.
+            history.commit()
+            try:
+                os.link(source, destination, follow_symlinks=False)
+            except OSError:
+                record_state(history, entry, "failed")
+                raise
+            verify_link(source, destination, signature)
+            source.unlink()
+            completed.append(move)
+            record_state(history, entry, "moved")
+            linked[move.metadata] = (*move.metadata[:4], destination.lstat().st_ctime_ns)
+
+
+def apply_moves(moves: tuple[Move, ...], job: Job | None = None, *, rename=False) -> MoveResult:
+    return _execute(moves, job or Job(), kind="rename" if rename else "organize")
 
 
 def restore_step(entry: sqlite3.Row) -> Restore:
@@ -278,7 +224,7 @@ def restore_step(entry: sqlite3.Row) -> Restore:
         action = "already_restored"
     else:
         raise ValueError(f"Cannot undo: moved file is missing: {destination}")
-    return Restore(source, destination, entry["id"], expected, action)
+    return Restore(source, destination, entry["id"], expected, action, entry["batch"])
 
 
 def undo_entries(history):
@@ -304,31 +250,55 @@ def plan_undo(job: Job | None = None) -> tuple[Restore, ...]:
     return tuple(plan)
 
 
+def _restore_files(plan, job, completed):
+    if plan_undo(job) != plan:
+        raise ValueError("Cleanup changed. Preview undo again.")
+    with closing(open_history(history_path())) as history:
+        entries = undo_entries(history)
+        for move, entry in zip(plan, entries, strict=True):
+            job.step(len(completed), len(plan), move.destination)
+            if restore_step(entry) != move:
+                raise ValueError(f"File changed before undo: {move.destination}")
+            if move.action == "restore":
+                move.source.parent.mkdir(parents=True, exist_ok=True)
+                os.link(move.destination, move.source, follow_symlinks=False)
+                verify_link(move.destination, move.source, move.signature)
+            if move.action != "already_restored":
+                if not move.source.samefile(move.destination) or move.source.is_symlink():
+                    raise ValueError(f"File changed during undo: {move.source}")
+                move.destination.unlink()
+            completed.append(move)
+            record_state(history, move.entry_id, "undone")
+
+
 def undo_moves(plan: tuple[Restore, ...], job: Job | None = None) -> MoveResult:
-    job = job or Job()
+    return _execute(plan, job or Job(), kind="undo")
+
+
+def _execute(plan, job: Job, *, kind: str) -> MoveResult:
+    if not plan:
+        return MoveResult(())
+    undo = kind == "undo"
+    batch = plan[0].batch if undo else uuid.uuid4().hex
     completed = []
+    cancelled = False
+    error = None
     try:
         with writer():
-            if plan_undo(job) != plan:
-                raise ValueError("Cleanup changed. Preview undo again.")
-            with closing(open_history(history_path())) as history:
-                entries = undo_entries(history)
-                for move, entry in zip(plan, entries, strict=True):
-                    job.step(len(completed), len(plan), move.destination)
-                    if restore_step(entry) != move:
-                        raise ValueError(f"File changed before undo: {move.destination}")
-                    if move.action == "restore":
-                        move.source.parent.mkdir(parents=True, exist_ok=True)
-                        os.link(move.destination, move.source, follow_symlinks=False)
-                        verify_link(move.destination, move.source, move.signature)
-                    if move.action != "already_restored":
-                        if not move.source.samefile(move.destination) or move.source.is_symlink():
-                            raise ValueError(f"File changed during undo: {move.source}")
-                        move.destination.unlink()
-                    completed.append(move)
-                    record_state(history, move.entry_id, "undone")
-    except Cancelled:
-        return MoveResult(tuple(completed), cancelled=True)
-    except (OSError, ValueError, sqlite3.Error) as error:
-        return MoveResult(tuple(completed), str(error))
-    return MoveResult(tuple(completed))
+            try:
+                if undo:
+                    _restore_files(plan, job, completed)
+                else:
+                    _move_files(plan, batch, job, completed)
+            except Cancelled:
+                cancelled = True
+            except (OSError, ValueError, sqlite3.Error) as problem:
+                error = str(problem)
+            warning = record_activity(
+                kind, plan[0].source.parent,
+                completed=len(completed), total=len(plan), error=error,
+                cancelled=cancelled, batch=batch,
+            )
+    except (OSError, ValueError) as problem:
+        return MoveResult(tuple(completed), str(problem))
+    return MoveResult(tuple(completed), error, cancelled, warning)

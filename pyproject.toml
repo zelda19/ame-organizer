@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ame-toolkit"
-version = "0.1.0"
-description = "Organize, inspect and back up local files on Linux"
+version = "1.0.0"
+description = "Native file, backup and project tools for Linux"
+readme = "README.md"
 requires-python = ">=3.11"
 
 [project.scripts]

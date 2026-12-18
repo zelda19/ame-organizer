@@ -108,6 +108,10 @@ def disk(folder: Path | None = None, job: Job | None = None) -> Storage:
     return Storage(root, total, used, available, tuple(children), tuple(warnings))
 
 
+def format_count(number: int, noun: str = "file") -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
 def format_size(size: int) -> str:
     if size < 1024:
         return f"{size} B"
