@@ -1,71 +1,110 @@
-# ame-organizer
+# Ame Toolkit
 
-<div align="center">
-<table>
-  <tr>
-    <td width="200">
-      <img src="assets/ame-profile.png" alt="ame-organizer mascot" width="200">
-    </td>
-    <td valign="middle" align="left">
-      <h3>Your Downloads folder isn't a filing system.</h3>
-      Sort your downloads into the right home folders.<br>
-      Preview first, choose with <code>y/n</code>, and undo a cleanup if needed.
-    </td>
-  </tr>
-</table>
-</div>
+<img src="assets/ame-profile.png" alt="Ame mascot" align="right" width="112">
 
-## Get started
+**v0.1.0 · Local Arch Linux build**
 
-Requires Python 3 (tested on Linux with Python 3.14). No extra packages.
+Find a recent download, organize files, compare folder sizes or make a browsable backup. The GTK 4 app and the `ame` command use the same local file operations. No daemon, account, network connection or administrator access is needed at runtime.
+
+## Run from the checkout
+
+The organizer and CLI use Python 3.11 or newer and the standard library. The desktop app also needs PyGObject, GTK 4 and libadwaita. Use the current Arch packages for these libraries.
 
 ```bash
-git clone https://github.com/zelda19/ame-organizer.git
 cd ame-organizer
+python3 organizer.py ~/Downloads        # Original launcher path, preview only
+PYTHONPATH=src python3 -m ame_toolkit --help
+PYTHONPATH=src python3 -m ame_toolkit   # Desktop app
 ```
 
-## Use it
+An existing `ame-organizer` launcher can keep calling the root script from any directory. Keep the adjacent `src/` tree with it.
 
-Run these from the project folder:
+## Install locally on Arch
+
+Install the runtime, build and validation dependencies once.
 
 ```bash
-python3 organizer.py ~/Downloads           # Preview only (nothing is moved)
-python3 organizer.py ~/Downloads --select  # Choose files with y/n
-python3 organizer.py ~/Downloads --apply   # Move all matched files
-python3 organizer.py --undo                # Undo the last recorded cleanup
+sudo pacman -S --needed base-devel python python-gobject gtk4 libadwaita \
+  python-build python-setuptools python-wheel python-installer \
+  desktop-file-utils appstream
 ```
 
-![Preview output of ame-organizer](assets/ame-organizer.png)
+From the repository root, create a local source archive with GNU tar. This includes edits in the working tree. The archive preserves the icon link to the existing mascot.
 
-With `--select`, answer **`y` to approve** or **`n` / Enter to skip** each file. Files move only after all questions are answered. Ctrl+C before then cancels the selection.
+```bash
+tar --exclude=__pycache__ --exclude='*.egg-info' \
+  --transform='flags=r;s,^,ame-toolkit-0.1.0/,' \
+  -czf packaging/arch/ame-toolkit-0.1.0.tar.gz \
+  README.md pyproject.toml organizer.py src tests data assets/ame-profile.png
+cd packaging/arch
+makepkg --cleanbuild --force
+sudo pacman -U ./ame-toolkit-0.1.0-1-any.pkg.tar.zst
+```
 
-`--undo` shows what it will restore and asks for `y/n` confirmation. You can also run `python3 organizer.py ~/Downloads --undo`; the folder is ignored and the last recorded cleanup is used.
+Run `makepkg` as your regular user. The check phase runs unit tests and validates the desktop and AppStream files. Only use this recipe with your own trusted checkout. It skips the checksum for the locally generated source archive.
 
-If you have the `ame-organizer` launcher installed, use it in place of `python3 organizer.py` to run from any folder.
+Open **Ame Toolkit** from the app launcher or run `ame`. Home shows storage and the most recent cleanup when there is history. Use **Ctrl+1** through **Ctrl+6** to switch pages in sidebar order. On a narrow window, use the sidebar button or **F9**. **Esc** cancels a running job between files. **Ctrl+Q** closes the window.
 
-## Where files go
+## Use the command line
 
-Destinations are under your home folder, **not inside Downloads**.
+```bash
+ame organize ~/Downloads             # Preview
+ame organize ~/Downloads --select    # Ask about each file before moving any
+ame organize ~/Downloads --apply     # Move all matches now
+ame organize --undo                  # Preview and confirm the last cleanup
+ame recent                           # Newest 10 across Downloads, Documents and Pictures
+ame recent ~/Projects --limit 5
+ame disk                             # Capacity for the home filesystem
+ame disk ~/Downloads                 # Rank the folder's immediate children
+ame backup ~/Documents /mnt/Archive  # Preview an existing destination
+ame backup ~/Documents /mnt/Archive --apply
+```
 
-| File | Destination |
-|---|---|
-| Documents with `resume` or standalone `cv` in the name | `~/Documents/jobs/` |
-| Pictures with `screenshot` anywhere in the name | `~/Pictures/Screenshots/` |
-| Pictures with `wallpaper` anywhere in the name | `~/Pictures/Wallpapers/` |
-| Other supported pictures, even with random names | `~/Pictures/Photos/` |
+**Recent Files** sorts by modification time, searches recursively and skips hidden paths and symbolic links. Activate a result in the app to open it with the desktop's default application.
+
+**Storage** includes hidden files, skips symbolic links and reports partial results for unreadable paths. Folder sizes sum logical file lengths, including each hard-linked name. They can differ from allocated disk space.
+
+## Organize and undo
+
+The desktop organizer starts in Downloads. Select files in the preview and confirm **Move**. The CLI accepts `y` or `yes` to approve a selection and `n`, `no` or Enter to skip it. Cancelling during selection leaves every file in place. A folder passed with `--undo` is ignored.
+
+Only regular files directly inside the selected folder are matched. Hidden files, symbolic links, subfolders and unsupported extensions stay in place. Names and extensions are case-insensitive.
+
+| Files | Destination |
+| --- | --- |
+| PDF, TXT, DOC, DOCX, CSV, XLSX with `resume` or standalone `cv` in the name | `~/Documents/jobs/` |
 | Other supported documents | `~/Documents/` |
-| Supported audio / videos | `~/Music/` / `~/Videos/` |
-| Archives, apps, and unknown file types | Left alone |
+| JPG, JPEG, PNG, GIF, WEBP with `screenshot` in the name | `~/Pictures/Screenshots/` |
+| Supported pictures with `wallpaper` and no `screenshot` | `~/Pictures/Wallpapers/` |
+| Other supported pictures | `~/Pictures/Photos/` |
+| MP3, WAV, FLAC | `~/Music/` |
+| MP4, MKV, MOV | `~/Videos/` |
 
-Names are matched without regard to capitalization. Routing uses filenames and extensions, not what a file contains. If a picture name contains both `screenshot` and `wallpaper`, Screenshots wins. Missing destination folders are created only when files are moved.
+Existing names are reserved. A collision becomes `resume (1).pdf`, then `resume (2).pdf`, and so on. A move requires hard-link support on the same filesystem. Destination directories must be free of symbolic links.
 
-## Safety notes
+Ame checks file identity and SHA-256 signatures and records each operation in the original `~/.local/state/ame-organizer/history.sqlite3`. **Undo last cleanup** checks the last pending or moved batch, including pre-upgrade history, and asks for confirmation. Missing, changed or replaced files and occupied original paths can prevent undo. If interrupted, inspect the results and try undo. Completed work remains recorded. History contains no backup of file contents.
 
-- **No overwrites:** duplicates become names like `resume (1).pdf`.
-- **No digging into folders:** subfolders, hidden files, and symbolic links are skipped.
-- **Undo needs history:** only recorded moves can be restored. Undo stops if files changed, went missing, were replaced, or their original paths are occupied. History is stored locally at `~/.local/state/ame-organizer/history.sqlite3`. It is not a file backup.
-- **Same drive only:** Downloads and the destination folders must be on the same filesystem (hard-link support is required). Destination folders cannot be symbolic links.
-- **One run at a time:** don't edit the files while a cleanup or undo is running.
-- **If interrupted:** completed moves stay completed, and `--undo` can recover recorded ones. Real power-loss recovery has not been verified.
+## Back up and restore
 
-Tests use temporary folders, not your personal files.
+1. Choose the source and an existing writable destination outside the source. Preview the dated folder, byte count and skipped items.
+2. Confirm **Create** or use `--apply`. Ame creates a unique folder such as `Documents-2026-12-18_18-00-00.incomplete`. It copies regular files, hidden files and empty directories with ordinary permissions and timestamps. Symbolic links and special files are listed and skipped.
+3. Wait for the final name without `.incomplete`. If a copy stops or files change, inspect the reported incomplete folder and start a new backup. Previous backups are never overwritten.
+4. To restore, open a completed backup in your file manager. Show hidden files if needed. Copy the files or folders to a separate location, check their contents, then copy the desired items back to their original locations. Review any overwrite prompts carefully.
+
+Backups are ordinary folder copies. Ownership, ACLs, extended attributes, hard-link relationships and sparse allocation are not preserved. Avoid changing files during scans, moves or copies. Ame checks for changes but cannot guarantee a consistent snapshot of an active filesystem or recovery after power loss. There is no automatic restore, pruning or scheduling.
+
+## Preferences and removal
+
+Settings saves the organizer folder, backup destination and system, light or dark appearance in `$XDG_CONFIG_HOME/ame-toolkit/settings.json`, defaulting to `~/.config/ame-toolkit/settings.json`. Approval is never saved.
+
+```bash
+sudo pacman -R ame-toolkit
+```
+
+Removal leaves your files, backups, cleanup history, preferences and the original checkout launcher intact.
+
+## Verification and release status
+
+From the repository root, run `python3 -m unittest discover -v`. Tests use temporary homes. The four desktop tests are opt-in. Run `AME_TEST_GUI=1 dbus-run-session -- python3 -m unittest tests.test_gui -v` on a disposable graphical display.
+
+This build is for local testing. Before public distribution, confirm the project license and mascot rights with the owner, check the package and command names, and replace the local source and checksum placeholder with a published versioned archive and a verified SHA-256 digest. Regenerate metadata with `makepkg --printsrcinfo > .SRCINFO` in `packaging/arch`. Publishing requires separate authorization.
