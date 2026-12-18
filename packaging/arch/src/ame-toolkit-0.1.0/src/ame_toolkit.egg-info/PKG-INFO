@@ -1,0 +1,5 @@
+Metadata-Version: 2.4
+Name: ame-toolkit
+Version: 0.1.0
+Summary: Organize, inspect and back up local files on Linux
+Requires-Python: >=3.11

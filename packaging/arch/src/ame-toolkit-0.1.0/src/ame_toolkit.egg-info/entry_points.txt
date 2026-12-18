@@ -1,0 +1,2 @@
+[console_scripts]
+ame = ame_toolkit.cli:main

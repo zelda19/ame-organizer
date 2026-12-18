@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.zelda19.AmeToolkit</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-Unknown</project_license>
+  <name>Ame Toolkit</name>
+  <summary>Organize downloads, inspect storage and back up folders</summary>
+  <developer id="io.github.zelda19">
+    <name>zelda19</name>
+  </developer>
+  <description>
+    <p>Find recently modified files and compare folder sizes on your computer.
+    Preview a cleanup before moving selected downloads into your home folders,
+    or undo the last recorded cleanup.</p>
+    <p>Make a dated copy of a folder and browse it with your file manager.
+    Backups include hidden files and empty folders. Each preview lists skipped items.</p>
+  </description>
+  <launchable type="desktop-id">io.github.zelda19.AmeToolkit.desktop</launchable>
+  <url type="homepage">https://github.com/zelda19/ame-organizer</url>
+  <provides><binary>ame</binary></provides>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.1.0" date="2026-12-18" type="development"/></releases>
+</component>

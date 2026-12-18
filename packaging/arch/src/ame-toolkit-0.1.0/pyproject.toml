@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ame-toolkit"
+version = "0.1.0"
+description = "Organize, inspect and back up local files on Linux"
+requires-python = ">=3.11"
+
+[project.scripts]
+ame = "ame_toolkit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.data-files]
+"share/applications" = ["data/io.github.zelda19.AmeToolkit.desktop"]
+"share/metainfo" = ["data/io.github.zelda19.AmeToolkit.metainfo.xml"]
+"share/pixmaps" = ["data/io.github.zelda19.AmeToolkit.png"]
