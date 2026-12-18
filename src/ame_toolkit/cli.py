@@ -73,6 +73,8 @@ def organize(args):
         for move in result.completed:
             print(f"Moved: {move.source.name} -> {move.destination}")
         print(f"Applied: {len(result.completed)} file(s).")
+    if result.warning:
+        print(result.warning, file=sys.stderr)
     if result.cancelled:
         print("Cancelled. Completed changes are recorded.")
         return 130
@@ -132,6 +134,8 @@ def backup(args):
     print(f"Copied: {result.copied} file(s).")
     if result.location:
         print(f"Backup: {result.location}")
+    if result.warning:
+        print(result.warning, file=sys.stderr)
     if result.cancelled:
         print("Cancelled.")
         return 130
@@ -140,10 +144,45 @@ def backup(args):
     return 0
 
 
+def show_services(args):
+    from .core.services import filter_services, services
+
+    matches = filter_services(services(args.user), args.query, args.state)
+    if not matches:
+        print("No matching services.")
+        return 0
+    print("UNIT\tLOAD\tACTIVE\tSUB\tDESCRIPTION")
+    for item in matches:
+        print(f"{item.unit}\t{item.load}\t{item.active}\t{item.sub}\t{item.description}")
+    return 0
+
+
+def show_history(args):
+    from .core.activity import batch_files, history
+
+    events = history(args.limit, args.kind)
+    if not events:
+        print("No activity recorded.")
+    for event in events:
+        print(f"{event.date}  {event.title}  {event.status}")
+        if event.timestamp is not None:
+            print(f"  {event.summary}")
+        print(f"  {event.source}")
+        if event.target:
+            print(f"  → {event.target}")
+        if event.error:
+            print(f"  {event.error}")
+        if args.details and event.batch:
+            print("  Current batch states")
+            for file in batch_files(event.batch):
+                print(f"    {file.state}  {file.source} → {file.destination}")
+    return 0
+
+
 def dispatch(parser, argv):
     args = parser.parse_args(argv)
     errors = (OSError, ValueError)
-    if args.run is organize:
+    if args.run in (organize, show_history):
         import sqlite3
         errors += (sqlite3.Error,)
     try:
@@ -183,4 +222,16 @@ def main():
     copy.add_argument("destination", type=Path)
     copy.add_argument("--apply", action="store_true", help="Create the backup")
     copy.set_defaults(run=backup)
+    units = commands.add_parser("services", help="View read-only systemd service status")
+    scope = units.add_mutually_exclusive_group()
+    scope.add_argument("--user", action="store_true", help="Show services for the current user")
+    scope.add_argument("--system", action="store_false", dest="user", help="Show system services (default)")
+    units.add_argument("--state", help="Match an active state such as active, inactive or failed")
+    units.add_argument("query", nargs="?", default="", help="Search unit names and descriptions")
+    units.set_defaults(run=show_services, user=False)
+    history = commands.add_parser("history", help="Review organizer, undo and backup activity")
+    history.add_argument("--kind", choices=("organize", "undo", "backup"))
+    history.add_argument("--limit", type=positive, default=20, help="Number of recent operations (default 20)")
+    history.add_argument("--details", action="store_true", help="Show paths and current cleanup states")
+    history.set_defaults(run=show_history)
     return dispatch(parser, sys.argv[1:])

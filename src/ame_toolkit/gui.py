@@ -29,6 +29,7 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         from .pages import Home, Recent, Storage, Preferences
         from .operations import Organizer, Backup
+        from .monitor import Activity, Services
 
         super().__init__(application=app, title="Ame Toolkit", icon_name=APP_ID,
                          default_width=960, default_height=710, width_request=300, height_request=340)
@@ -71,7 +72,8 @@ class Window(Adw.ApplicationWindow):
         for index, (name, icon, page) in enumerate((
             ("Home", "go-home", Home), ("Organizer", "folder-download", Organizer),
             ("Recent Files", "document-open-recent", Recent), ("Storage", "drive-harddisk", Storage),
-            ("Backup", "drive-removable-media", Backup), ("Settings", "preferences-system", Preferences)
+            ("Backup", "drive-removable-media", Backup), ("Services", "system-run", Services),
+            ("Activity", "view-list", Activity), ("Settings", "preferences-system", Preferences)
         ), start=1):
             self.pages[name] = page(self)
             self.stack.add_named(self.pages[name], name)

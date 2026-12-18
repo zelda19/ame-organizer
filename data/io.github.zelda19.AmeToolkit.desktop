@@ -6,5 +6,5 @@ Exec=ame
 Icon=io.github.zelda19.AmeToolkit
 Terminal=false
 Categories=Utility;FileTools;
-Keywords=Files;Downloads;Storage;Backup;Organizer;
+Keywords=Files;Downloads;Storage;Backup;Organizer;Services;History;
 StartupNotify=true

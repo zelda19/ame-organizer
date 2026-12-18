@@ -102,6 +102,8 @@ class Organizer(Page):
         action = "restored" if undo else "moved"
         status = "Cancelled. " if result.cancelled else "Stopped. " if result.error else ""
         self.results.append(label(f"{status}{len(result.completed)} file(s) {action}", "title-3"))
+        if result.warning:
+            self.results.append(label(result.warning, "warning"))
         if result.error:
             self.results.append(label(f"{result.error}\nReview the files before trying again.", "warning"))
         if result.completed:
@@ -166,5 +168,7 @@ class Backup(Page):
         if result.location:
             self.results.append(group(row("Open folder", str(result.location), "folder-open-symbolic",
                                           lambda: self.open_file(result.location))))
+        if result.warning:
+            self.results.append(label(result.warning, "warning"))
         if result.error:
             self.results.append(label(f"{result.error}\nCheck the folders and preview again.", "warning"))

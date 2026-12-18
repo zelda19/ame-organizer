@@ -120,3 +120,55 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: self.window.job is None)
         self.assertFalse(self.window.activity.get_visible())
         self.assertEqual(len(list((self.home / "Downloads").iterdir())), 3000)
+
+    def page_text(self, widget):
+        from gi.repository import Gtk
+        if isinstance(widget, Gtk.Label):
+            return widget.get_text()
+        lines = []
+        child = widget.get_first_child()
+        while child:
+            lines.append(self.page_text(child))
+            child = child.get_next_sibling()
+        return "\n".join(lines)
+
+    def test_services_read_only_filters_and_failure(self):
+        from .test_services import SERVICES
+        import json
+        from subprocess import CompletedProcess
+
+        with patch("subprocess.run", return_value=CompletedProcess([], 0, json.dumps(SERVICES), "")) as run:
+            self.window.navigate("Services")
+            self.wait(lambda: self.window.job is None)
+            page = self.window.pages["Services"]
+            self.assertIn("Network & sync", self.page_text(page.results))
+            page.search.set_text("music")
+            self.wait(lambda: "alpha.service" not in self.page_text(page.results))
+            self.assertIn("zeta.service", self.page_text(page.results))
+            self.assertEqual(run.call_count, 1)
+            page.state.set_selected(3)
+            self.assertIn("No matching", self.page_text(page.results))
+            run.return_value = CompletedProcess([], 1, "", "Manager unavailable")
+            page.scope.set_selected(1)
+            self.wait(lambda: self.window.job is None)
+            self.assertIn("--user", run.call_args.args[0])
+            self.assertIn("Manager unavailable", self.page_text(page.results))
+
+    def test_activity_shows_moves_and_details(self):
+        from ame_toolkit.core.organizer import apply_moves, plan_moves
+        source = self.home / "Downloads/notes & ideas.txt"
+        source.write_text("test")
+        apply_moves(plan_moves(source.parent))
+        self.window.navigate("Activity")
+        self.wait(lambda: self.window.job is None)
+        page = self.window.pages["Activity"]
+        self.assertIn("1 of 1 moved", self.page_text(page.results))
+        page.results.get_first_child().get_first_child().get_row_at_index(0).activate()
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dialog = self.window.get_visible_dialog()
+        self.assertIn(source.name, self.page_text(dialog))
+        dialog.close()
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        page.kind.set_selected(3)
+        self.wait(lambda: self.window.job is None)
+        self.assertIn("No activity", self.page_text(page.results))

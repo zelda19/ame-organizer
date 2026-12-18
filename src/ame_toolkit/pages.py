@@ -6,6 +6,7 @@ from pathlib import Path
 from gi.repository import Adw, GLib, Gtk
 
 from . import settings
+from .core.activity import history
 from .core.inspect import disk, format_size, recent
 from .core.organizer import latest_batch
 from .widgets import Page, actions, button, clear, folder_row, group, label, listing, row, usage, vertical
@@ -24,7 +25,7 @@ class Home(Page):
         titles = vertical(4)
         titles.set_valign(Gtk.Align.CENTER)
         titles.append(label("Ame Toolkit", "title-1"))
-        titles.append(label("Files on this computer", "dim-label"))
+        titles.append(label("Files and services on this computer", "dim-label"))
         intro.append(titles)
         self.body.append(intro)
         self.body.append(group(
@@ -34,24 +35,31 @@ class Home(Page):
                 lambda: window.navigate("Storage")),
             row("Back up a folder", "Create a dated copy you can browse.", "drive-removable-media-symbolic",
                 lambda: window.navigate("Backup")),
+            row("View services", "Check system and user services.", "system-run-symbolic",
+                lambda: window.navigate("Services")),
         ))
         self.body.append(self.results)
 
     def enter(self):
-        self.window.work("Checking storage", lambda _: (disk(), latest_batch()), self.show_overview)
+        self.window.work("Checking storage", lambda job: (disk(), latest_batch(), history(1, job=job)), self.show_overview)
 
     def show_overview(self, data):
-        report, batch = data
+        report, batch, events = data
         clear(self.results)
         self.results.append(label("Home filesystem", "heading"))
         self.results.append(usage(report))
+        if events and events[0].kind == "backup":
+            event = events[0]
+            self.results.append(group(row(f"Latest backup · {event.status}", event.summary,
+                                          "drive-removable-media-symbolic",
+                                          lambda: self.window.navigate("Activity"))))
         if batch:
             counts = [f"{n} {state}" for state, n in (
                 ("moved", batch.moved), ("pending", batch.pending), ("undone", batch.undone),
                 ("failed", batch.failed)) if n]
             self.results.append(group(row("Latest cleanup", " · ".join(counts),
                                           "document-open-recent-symbolic",
-                                          lambda: self.window.navigate("Organizer"))))
+                                          lambda: self.window.navigate("Activity"))))
 
 
 class Recent(Page):

@@ -2,9 +2,9 @@
 
 <img src="assets/ame-profile.png" alt="Ame mascot" align="right" width="112">
 
-**v0.1.0 · Local Arch Linux build**
+**v0.2.0 · Local Arch Linux build**
 
-Find a recent download, organize files, compare folder sizes or make a browsable backup. The GTK 4 app and the `ame` command use the same local file operations. No daemon, account, network connection or administrator access is needed at runtime.
+Find recent downloads, organize files, compare folder sizes, make browsable backups and inspect systemd services. The GTK 4 app and the `ame` command use the same local file operations. No daemon, account, network connection or administrator access is needed at runtime.
 
 ## Run from the checkout
 
@@ -33,17 +33,17 @@ From the repository root, create a local source archive with GNU tar. This inclu
 
 ```bash
 tar --exclude=__pycache__ --exclude='*.egg-info' \
-  --transform='flags=r;s,^,ame-toolkit-0.1.0/,' \
-  -czf packaging/arch/ame-toolkit-0.1.0.tar.gz \
+  --transform='flags=r;s,^,ame-toolkit-0.2.0/,' \
+  -czf packaging/arch/ame-toolkit-0.2.0.tar.gz \
   README.md pyproject.toml organizer.py src tests data assets/ame-profile.png
 cd packaging/arch
 makepkg --cleanbuild --force
-sudo pacman -U ./ame-toolkit-0.1.0-1-any.pkg.tar.zst
+sudo pacman -U ./ame-toolkit-0.2.0-1-any.pkg.tar.zst
 ```
 
 Run `makepkg` as your regular user. The check phase runs unit tests and validates the desktop and AppStream files. Only use this recipe with your own trusted checkout. It skips the checksum for the locally generated source archive.
 
-Open **Ame Toolkit** from the app launcher or run `ame`. Home shows storage and the most recent cleanup when there is history. Use **Ctrl+1** through **Ctrl+6** to switch pages in sidebar order. On a narrow window, use the sidebar button or **F9**. **Esc** cancels a running job between files. **Ctrl+Q** closes the window.
+Open **Ame Toolkit** from the app launcher or run `ame`. Home shows storage and the most recent cleanup when there is history. Use **Ctrl+1** through **Ctrl+8** to switch pages in sidebar order. On a narrow window, use the sidebar button or **F9**. **Esc** cancels a running job between files. **Ctrl+Q** closes the window.
 
 ## Use the command line
 
@@ -56,6 +56,11 @@ ame recent                           # Newest 10 across Downloads, Documents and
 ame recent ~/Projects --limit 5
 ame disk                             # Capacity for the home filesystem
 ame disk ~/Downloads                 # Rank the folder's immediate children
+ame services                         # Read a snapshot of system services
+ame services --user --state failed
+ame services network                 # Search names and descriptions
+ame history --limit 10
+ame history --kind organize --details
 ame backup ~/Documents /mnt/Archive  # Preview an existing destination
 ame backup ~/Documents /mnt/Archive --apply
 ```
@@ -63,6 +68,14 @@ ame backup ~/Documents /mnt/Archive --apply
 **Recent Files** sorts by modification time, searches recursively and skips hidden paths and symbolic links. Activate a result in the app to open it with the desktop's default application.
 
 **Storage** includes hidden files, skips symbolic links and reports partial results for unreadable paths. Folder sizes sum logical file lengths, including each hard-linked name. They can differ from allocated disk space.
+
+## Services and activity
+
+**Services** lists the systemd service units currently known to the system or user manager. Search by unit name or description, filter by active state and refresh on demand. Each row includes the active state, substate and load state. The viewer uses a fixed, read-only `systemctl list-units` command with a five-second timeout. No administrator privileges are needed. The other tools work without systemd.
+
+**Activity** shows organizer, undo and backup operations, newest first. Select an entry for its result, file counts, paths and any error. Organizer and undo details show the current state of each file in the related batch. Older batches appear with unknown dates. Use `ame history --kind organize|undo|backup` with one kind at a time. The default is 20 operations.
+
+Operation summaries are stored locally in a separate table in the original cleanup database. Reads and previews leave no activity entry. An interrupted process may leave recovery records without a summary. Backing up a folder that contains the database skips logging to preserve the source.
 
 ## Organize and undo
 
@@ -105,6 +118,6 @@ Removal leaves your files, backups, cleanup history, preferences and the origina
 
 ## Verification and release status
 
-From the repository root, run `python3 -m unittest discover -v`. Tests use temporary homes. The four desktop tests are opt-in. Run `AME_TEST_GUI=1 dbus-run-session -- python3 -m unittest tests.test_gui -v` on a disposable graphical display.
+From the repository root, run `python3 -m unittest discover -v`. Tests use temporary homes. The desktop tests are opt-in. Run `AME_TEST_GUI=1 dbus-run-session -- python3 -m unittest tests.test_gui -v` on a disposable graphical display.
 
 This build is for local testing. Before public distribution, confirm the project license and mascot rights with the owner, check the package and command names, and replace the local source and checksum placeholder with a published versioned archive and a verified SHA-256 digest. Regenerate metadata with `makepkg --printsrcinfo > .SRCINFO` in `packaging/arch`. Publishing requires separate authorization.
