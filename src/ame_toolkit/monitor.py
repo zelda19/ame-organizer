@@ -1,5 +1,3 @@
-"""Read-only service status and local file operation history."""
-
 from datetime import datetime
 
 from gi.repository import Adw, Gtk

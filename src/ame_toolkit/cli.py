@@ -1,5 +1,3 @@
-"""Command-line interface. GTK is imported only for desktop startup."""
-
 import argparse
 from pathlib import Path
 import sys
@@ -8,7 +6,6 @@ from . import __version__
 
 
 def execute(operation, plan):
-    """Turn Ctrl+C into a request to stop between files while writing."""
     import signal
     from .core.jobs import Job
 
@@ -29,60 +26,70 @@ def organize_arguments(parser):
     parser.set_defaults(run=organize, parser=parser)
 
 
-def organize(args):
-    from .core.organizer import apply_moves, plan_moves, plan_undo, undo_moves
-
-    if args.undo:
-        if args.folder is not None:
-            print("Undo uses the last cleanup or rename. The folder argument is ignored.")
-        plan = plan_undo()
-        if not plan:
-            print("No cleanup or rename to undo.")
-            return 0
-        for move in plan:
-            print(f"Restore: {move.destination} -> {move.source}")
-        if input("Undo this file batch? [y/N]: ").strip().lower() not in ("y", "yes"):
-            print("Cancelled. Nothing changed.")
-            return 0
-        result = execute(undo_moves, plan)
-        for move in result.completed:
-            print(f"Restored: {move.source}")
-        print(f"Undone: {len(result.completed)} file(s).")
-    else:
-        if args.folder is None:
-            args.parser.error("a source folder is required unless using --undo")
-        moves = plan_moves(args.folder)
-        if args.select:
-            if not moves:
-                print("No files to organize.")
-                return 0
-            selected = []
-            print("Answer for each file; approved files move after all questions.")
-            for move in moves:
-                print(f"{move.source.name} -> {move.destination}")
-                answer = input("Move this file? [y/N]: ").strip().lower()
-                if answer in ("y", "yes"):
-                    selected.append(move)
-                elif answer not in ("", "n", "no"):
-                    raise ValueError("Invalid answer. Use y or n. Nothing changed.")
-            moves = tuple(selected)
-        elif not args.apply:
-            for move in moves:
-                print(f"{move.source.name} -> {move.destination}")
-            print(f"Preview: {len(moves)} file(s). Nothing changed.")
-            return 0
-        result = execute(apply_moves, moves)
-        for move in result.completed:
-            print(f"Moved: {move.source.name} -> {move.destination}")
-        print(f"Applied: {len(result.completed)} file(s).")
+def report_write(result, cancelled_message="Cancelled. Completed changes are recorded."):
     if result.warning:
         print(result.warning, file=sys.stderr)
     if result.cancelled:
-        print("Cancelled. Completed changes are recorded.")
+        print(cancelled_message)
         return 130
     if result.error:
         raise ValueError(result.error)
     return 0
+
+
+def undo_last_batch(folder):
+    from .core.organizer import plan_undo, undo_moves
+
+    if folder is not None:
+        print("Undo uses the last cleanup or rename. The folder argument is ignored.")
+    plan = plan_undo()
+    if not plan:
+        print("No cleanup or rename to undo.")
+        return 0
+    for move in plan:
+        print(f"Restore: {move.destination} -> {move.source}")
+    if input("Undo this file batch? [y/N]: ").strip().lower() not in ("y", "yes"):
+        print("Cancelled. Nothing changed.")
+        return 0
+    result = execute(undo_moves, plan)
+    for move in result.completed:
+        print(f"Restored: {move.source}")
+    print(f"Undone: {len(result.completed)} file(s).")
+    return report_write(result)
+
+
+def organize(args):
+    from .core.organizer import apply_moves, plan_moves
+
+    if args.undo:
+        return undo_last_batch(args.folder)
+    if args.folder is None:
+        args.parser.error("a source folder is required unless using --undo")
+    moves = plan_moves(args.folder)
+    if args.select:
+        if not moves:
+            print("No files to organize.")
+            return 0
+        selected = []
+        print("Answer for each file; approved files move after all questions.")
+        for move in moves:
+            print(f"{move.source.name} -> {move.destination}")
+            answer = input("Move this file? [y/N]: ").strip().lower()
+            if answer in ("y", "yes"):
+                selected.append(move)
+            elif answer not in ("", "n", "no"):
+                raise ValueError("Invalid answer. Use y or n. Nothing changed.")
+        moves = tuple(selected)
+    elif not args.apply:
+        for move in moves:
+            print(f"{move.source.name} -> {move.destination}")
+        print(f"Preview: {len(moves)} file(s). Nothing changed.")
+        return 0
+    result = execute(apply_moves, moves)
+    for move in result.completed:
+        print(f"Moved: {move.source.name} -> {move.destination}")
+    print(f"Applied: {len(result.completed)} file(s).")
+    return report_write(result)
 
 
 def positive(value):
@@ -138,14 +145,7 @@ def backup(args):
     print(f"Copied: {format_count(result.copied)}.")
     if result.location:
         print(f"Backup: {result.location}")
-    if result.warning:
-        print(result.warning, file=sys.stderr)
-    if result.cancelled:
-        print("Cancelled.")
-        return 130
-    if result.error:
-        raise ValueError(result.error)
-    return 0
+    return report_write(result, "Cancelled.")
 
 
 def show_services(args):
@@ -252,14 +252,7 @@ def rename_files(args):
         return 0
     result = execute(apply_renames, plan)
     print(f"Renamed: {format_count(len(result.completed))}.")
-    if result.warning:
-        print(result.warning, file=sys.stderr)
-    if result.error:
-        raise ValueError(result.error)
-    if result.cancelled:
-        print("Cancelled. Completed changes are recorded.")
-        return 130
-    return 0
+    return report_write(result)
 
 
 def dispatch(parser, argv):

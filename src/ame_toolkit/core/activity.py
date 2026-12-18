@@ -1,5 +1,3 @@
-"""Read and extend the original cleanup database without changing the moves table."""
-
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -100,8 +98,6 @@ class FileChange:
 
 
 def _legacy_batches(db, has_events: bool, limit: int, job: Job):
-    # Earlier versions recorded file modification times, never cleanup times.
-    # Use insertion order and the current states for batches without an event.
     missing = """WHERE NOT EXISTS (
         SELECT 1 FROM activity a WHERE a.kind IN ('organize', 'rename') AND a.batch=m.batch
     )""" if has_events else ""
@@ -159,7 +155,6 @@ def batch_files(batch: str, job: Job | None = None) -> tuple[FileChange, ...]:
 def record_activity(kind: str, source: Path, *, completed: int, total: int,
                     error: str | None, cancelled: bool, batch: str | None = None,
                     target: Path | None = None, skipped: int = 0) -> str | None:
-    """Keep an optional summary separate from the essential move recovery records."""
     path = history_path()
     if kind == "backup" and path.is_relative_to(source):
         return "Activity skipped because the history database is inside the source folder."

@@ -1,5 +1,3 @@
-"""Review duplicate files and preview batch renames."""
-
 from pathlib import Path
 
 from gi.repository import Adw, Gtk
@@ -7,7 +5,7 @@ from gi.repository import Adw, Gtk
 from .core.duplicates import duplicates
 from .core.inspect import format_count, format_size
 from .core.rename import RenameRule, apply_renames, plan_renames
-from .operations import BatchPage
+from .operations import BatchPage, BatchSelection
 from .widgets import Page, actions, button, clear, folder_row, group, label, listing, row
 
 
@@ -38,8 +36,8 @@ class Duplicates(Page):
     def display(self, report):
         self.results.append(label(f"{format_count(report.scanned)} scanned", "heading"))
         if report.groups:
-            self.results.append(label(f"{format_count(len(report.groups), 'group')} · {format_size(report.extra_bytes)} "
-                                      "in extra copies", "title-3"))
+            groups = format_count(len(report.groups), "group")
+            self.results.append(label(f"{groups} · {format_size(report.extra_bytes)} in extra copies", "title-3"))
             self.results.append(label("Select a file to open its containing folder.", "dim-label"))
             self.results.append(listing(report.groups, self.duplicate_row))
         else:
@@ -52,14 +50,14 @@ class Duplicates(Page):
         item.set_subtitle(f"{len(matches.files)} copies · {format_size(matches.size)} each")
         item.add_prefix(Gtk.Image(icon_name="edit-copy-symbolic", css_classes=["accent"]))
 
-        def reveal(_):
+        def reveal(item, _):
             if not item.get_expanded():
                 return
             item.disconnect(handler)
             item.add_row(listing(matches.files, lambda path: row(
                 path.name, str(path.parent), "folder-open-symbolic", lambda: self.open_file(path.parent))))
 
-        handler = item.connect("notify::expanded", lambda widget, _: reveal(widget))
+        handler = item.connect("notify::expanded", reveal)
         return item
 
 
@@ -101,47 +99,16 @@ class Rename(BatchPage):
         safe = tuple(item for item in items if not item.conflict)
         conflicts = format_count(len(items) - len(safe), "conflict")
         self.results.append(label(f"{len(safe)} available · {conflicts}", "heading"))
-        selected = set()
-        checks = []
-        rename = button("_Rename selected…", lambda: self.confirm_names(
-            tuple(item for item in safe if item in selected)), True)
-        rename.set_sensitive(False)
-
-        def update():
-            rename.set_sensitive(bool(selected))
-            rename.set_label(f"Rename {len(selected)} selected…" if selected else "Rename selected…")
-
-        def toggle(check, item):
-            if check.get_active():
-                selected.add(item)
-            else:
-                selected.discard(item)
-            update()
-
-        def select_all(active):
-            selected.clear()
-            if active:
-                selected.update(safe)
-            for check in checks:
-                check.set_active(active)
-            update()
+        selection = BatchSelection(safe, "Rename", self.confirm_names)
 
         def make_row(item):
             source, target = item.move.source.name, item.move.destination.name
             if item.conflict:
                 return row(source, f"→ {target}\n{item.conflict}", "dialog-warning-symbolic")
-            widget = row(source, f"→ {target}")
-            check = Gtk.CheckButton(active=item in selected, valign=Gtk.Align.CENTER)
-            check.update_property([Gtk.AccessibleProperty.LABEL], [f"Rename {source} to {target}"])
-            check.connect("toggled", toggle, item)
-            widget.add_prefix(check)
-            widget.set_activatable_widget(check)
-            checks.append(check)
-            return widget
+            return selection.selectable_row(item, source, f"→ {target}", f"Rename {source} to {target}")
 
         if safe:
-            self.results.append(actions(rename, button("Select _all available", lambda: select_all(True)),
-                                        button("C_lear", lambda: select_all(False))))
+            self.results.append(selection.controls("Select _all available"))
         self.results.append(listing(items, make_row))
 
     def confirm_names(self, selected):
@@ -150,8 +117,7 @@ class Rename(BatchPage):
                                     hscrollbar_policy=Gtk.PolicyType.NEVER)
 
         def apply():
-            self.window.work("Renaming files", lambda job: apply_renames(selected, job),
-                             lambda result: self.finished(result, False, renamed=True))
+            self.execute(selected, apply_renames, "Renaming files", "renamed")
 
         self.window.confirm(f"Rename {format_count(len(selected))}?", f"Files will stay in {self.folder}.",
                             "Rename", apply, scroll)

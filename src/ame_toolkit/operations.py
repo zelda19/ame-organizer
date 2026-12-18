@@ -1,13 +1,60 @@
-"""Write operations always start with a reviewable, immutable plan."""
-
 from pathlib import Path
 
 from gi.repository import Gtk
 
 from .core.backup import apply_backup, plan_backup
 from .core.inspect import format_count, format_size
-from .core.organizer import apply_moves, plan_moves, plan_undo, undo_moves
+from .core.organizer import Restore, apply_moves, plan_moves, plan_undo, undo_moves
 from .widgets import Page, actions, button, clear, folder_row, group, label, listing, row
+
+
+class BatchSelection:
+    def __init__(self, items, verb, confirm):
+        self.items = items
+        self.verb = verb
+        self.selected = set()
+        self.checks = []
+
+        def review():
+            confirm(tuple(item for item in self.items if item in self.selected))
+
+        self.submit = button(f"{verb} selected…", review, True)
+        self.submit.set_sensitive(False)
+
+    def controls(self, select_label="Select _all"):
+        return actions(self.submit, button(select_label, lambda: self.select_all(True)),
+                       button("C_lear", lambda: self.select_all(False)))
+
+    def update(self):
+        count = len(self.selected)
+        self.submit.set_sensitive(bool(count))
+        self.submit.set_label(f"{self.verb} {count} selected…" if count else f"{self.verb} selected…")
+
+    def toggle(self, check, item):
+        active = check.get_active()
+        if active == (item in self.selected):
+            return
+        if active:
+            self.selected.add(item)
+        else:
+            self.selected.discard(item)
+        self.update()
+
+    def select_all(self, active):
+        self.selected = set(self.items) if active else set()
+        for check in self.checks:
+            check.set_active(active)
+        self.update()
+
+    def selectable_row(self, item, title, subtitle, accessible_label):
+        widget = row(title, subtitle)
+        check = Gtk.CheckButton(active=item in self.selected, valign=Gtk.Align.CENTER)
+        check.update_property([Gtk.AccessibleProperty.LABEL], [accessible_label])
+        check.connect("toggled", self.toggle, item)
+        widget.add_prefix(check)
+        widget.set_activatable_widget(check)
+        self.checks.append(check)
+        return widget
 
 
 class BatchPage(Page):
@@ -21,26 +68,36 @@ class BatchPage(Page):
         preview = listing(plan, lambda item: row(str(item.destination), f"Restore to {item.source}"))
         scroll = Gtk.ScrolledWindow(child=preview, min_content_height=170,
                                     hscrollbar_policy=Gtk.PolicyType.NEVER)
+
+        def restore():
+            self.execute(plan, undo_moves, "Restoring files", "restored")
+
         self.window.confirm("Undo last file batch?", f"Restore the original paths for {format_count(len(plan))}.",
-                            "Restore", lambda: self.execute(plan, True), scroll)
+                            "Restore", restore, scroll)
 
-    def execute(self, plan, undo):
-        operation = undo_moves if undo else apply_moves
-        self.window.work("Restoring files" if undo else "Moving files",
-                         lambda job: operation(plan, job), lambda result: self.finished(result, undo))
+    def execute(self, plan, operation, progress, action):
+        self.window.work(progress, lambda job: operation(plan, job),
+                         lambda result: self.finished(result, action))
 
-    def finished(self, result, undo, *, renamed=False):
+    def finished(self, result, action):
         clear(self.results)
-        action = "restored" if undo else "renamed" if renamed else "moved"
-        status = "Cancelled. " if result.cancelled else "Stopped. " if result.error else ""
+        status = ""
+        if result.cancelled:
+            status = "Cancelled. "
+        elif result.error:
+            status = "Stopped. "
         self.results.append(label(f"{status}{format_count(len(result.completed))} {action}", "title-3"))
         if result.warning:
             self.results.append(label(result.warning, "warning"))
         if result.error:
             self.results.append(label(f"{result.error}\nReview the files before trying again.", "warning"))
+
+        def result_row(item):
+            path = item.source if isinstance(item, Restore) else item.destination
+            return row(item.source.name, str(path))
+
         if result.completed:
-            self.results.append(listing(result.completed, lambda item: row(
-                item.source.name, str(item.source if undo else item.destination))))
+            self.results.append(listing(result.completed, result_row))
 
 
 class Organizer(BatchPage):
@@ -67,50 +124,26 @@ class Organizer(BatchPage):
             self.results.append(label("No supported files here. Subfolders and hidden files are skipped."))
             return
         self.results.append(label("Choose files to move", "heading"))
-        self.selected = set()
-        checks = []
-        move_button = button("Move selected…", lambda: self.confirm_moves(moves), True)
-        move_button.set_sensitive(False)
-
-        def refresh_count():
-            move_button.set_label(f"Move {len(self.selected)} selected…" if self.selected else "Move selected…")
-            move_button.set_sensitive(bool(self.selected))
-
-        def changed(check, move):
-            if check.get_active():
-                self.selected.add(move)
-            else:
-                self.selected.discard(move)
-            refresh_count()
-
-        def select_all(active):
-            self.selected = set(moves) if active else set()
-            for check in checks:
-                check.set_active(active)
-            refresh_count()
+        selection = BatchSelection(moves, "Move", self.confirm_moves)
 
         def make_row(move):
-            item = row(move.source.name, f"From {move.source.parent}\nTo {move.destination}")
-            check = Gtk.CheckButton(active=move in self.selected, valign=Gtk.Align.CENTER)
-            check.update_property([Gtk.AccessibleProperty.LABEL], [f"Move {move.source.name}"])
-            check.connect("toggled", changed, move)
-            item.add_prefix(check)
-            item.set_activatable_widget(check)
-            checks.append(check)
-            return item
+            details = f"From {move.source.parent}\nTo {move.destination}"
+            return selection.selectable_row(move, move.source.name, details, f"Move {move.source.name}")
 
-        self.results.append(actions(move_button, button("Select _all", lambda: select_all(True)),
-                                    button("C_lear", lambda: select_all(False))))
+        self.results.append(selection.controls())
         self.results.append(listing(moves, make_row))
 
-    def confirm_moves(self, moves):
-        selected = tuple(move for move in moves if move in self.selected)
+    def confirm_moves(self, selected):
         preview = listing(selected, lambda item: row(item.source.name, str(item.destination)))
         scroll = Gtk.ScrolledWindow(child=preview, min_content_height=150,
                                     hscrollbar_policy=Gtk.PolicyType.NEVER)
+
+        def move():
+            self.execute(selected, apply_moves, "Moving files", "moved")
+
         self.window.confirm(f"Move {format_count(len(selected))}?",
                             "Check the destinations before moving these files.",
-                            "Move", lambda: self.execute(selected, False), scroll)
+                            "Move", move, scroll)
 
 
 class Backup(Page):
@@ -164,7 +197,11 @@ class Backup(Page):
 
     def finished(self, result):
         clear(self.results)
-        title = "Backup cancelled" if result.cancelled else "Backup stopped" if result.error else "Backup complete"
+        title = "Backup complete"
+        if result.cancelled:
+            title = "Backup cancelled"
+        elif result.error:
+            title = "Backup stopped"
         self.results.append(label(title, "title-3"))
         self.results.append(label(f"{format_count(result.copied)} copied"))
         if result.location:

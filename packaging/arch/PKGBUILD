@@ -1,4 +1,3 @@
-# Local build. Confirm redistribution rights before distributing packages.
 pkgname=ame-toolkit
 pkgver=1.0.0
 pkgrel=1
@@ -11,7 +10,7 @@ optdepends=('git: inspect local project status' 'systemd: view local service sta
 makedepends=('python-build' 'python-setuptools' 'python-wheel' 'python-installer')
 checkdepends=('desktop-file-utils' 'appstream')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('8c0724338f9428a1632b651b09994220a375d977f42c2ea093f4347d2ccaf5dd')
+sha256sums=('7668c8428ff02e8d787e402885e9511efb0dc083ed50954ed36a84c4fd15c8cc')
 
 build() {
     cd "$pkgname-$pkgver"

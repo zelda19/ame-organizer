@@ -1,5 +1,3 @@
-"""Local notes and project shortcuts, independent of organizer recovery records."""
-
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -114,7 +112,6 @@ def add_project(folder: Path) -> Path:
 
 
 def remove_project(path: Path):
-    # A missing folder must still be removable from the shortcut list.
     with _database(write=True) as db:
         db.execute("DELETE FROM projects WHERE path=?", (str(path),))
 
@@ -144,7 +141,6 @@ class GitStatus:
 
 
 def git_status(folder: Path, job: Job | None = None) -> GitStatus:
-    """Inspect a trusted local checkout on request. Never fetch or refresh its index."""
     job = job or Job()
     job.check()
     folder = folder.expanduser().resolve(strict=True)
@@ -175,7 +171,7 @@ def git_status(folder: Path, job: Job | None = None) -> GitStatus:
             staged += record[2:3] != b"."
             unstaged += record[3:4] != b"."
             if record.startswith(b"2 "):
-                next(records, None)  # A rename carries the original path as a second record.
+                next(records, None)
         elif record.startswith(b"? "):
             untracked += 1
         elif record.startswith(b"u "):

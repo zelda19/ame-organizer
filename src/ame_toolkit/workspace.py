@@ -1,5 +1,3 @@
-"""Quick notes and saved project folders."""
-
 import sqlite3
 
 from gi.repository import Adw, Gtk

@@ -1,5 +1,3 @@
-"""Small native controls shared by the toolkit pages."""
-
 from pathlib import Path
 
 from gi.repository import Adw, Gio, GLib, Gtk, Pango
@@ -85,7 +83,6 @@ def clear(box):
 
 
 def listing(items, make_row):
-    """Keep initial widget creation bounded even for very large previews."""
     box = vertical(8)
     rows = group()
     box.append(rows)

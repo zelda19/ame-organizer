@@ -1,5 +1,3 @@
-"""Compatibility entry point for the original ame-organizer launcher."""
-
 from pathlib import Path
 import sys
 

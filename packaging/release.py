@@ -1,5 +1,3 @@
-"""Build local release artifacts from one reproducible, allowlisted source archive."""
-
 import argparse
 import gzip
 import hashlib
@@ -68,7 +66,9 @@ def wheel(archive):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Build local release artifacts from one reproducible, allowlisted source archive."
+    )
     parser.add_argument("--arch", action="store_true", help="Run makepkg in dist/arch")
     parser.add_argument("--appimage", action="store_true", help="Build the portable x86-64 image")
     parser.add_argument("--refresh-recipe", action="store_true", help="Update the committed Arch checksum")

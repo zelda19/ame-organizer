@@ -10,16 +10,21 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 
-class Sandbox(unittest.TestCase):
+class TemporaryHome(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.downloads = self.home / "Downloads"
         self.downloads.mkdir()
         self.enterContext(patch.dict(os.environ, {
-            "HOME": tmp.name, "XDG_CONFIG_HOME": str(self.home / "config"),
+            "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / "config"),
             "XDG_DATA_HOME": str(self.home / "data"),
+        }))
+
+
+class Sandbox(TemporaryHome):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ, {
             "PYTHONPATH": str(ROOT / "src"), "DISPLAY": "", "WAYLAND_DISPLAY": "",
         }))
 

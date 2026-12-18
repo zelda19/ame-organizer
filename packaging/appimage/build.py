@@ -1,5 +1,3 @@
-"""Assemble an x86-64 AppDir from a trusted Arch installation and an Ame wheel."""
-
 import argparse
 import os
 from pathlib import Path
@@ -13,7 +11,6 @@ from tempfile import TemporaryDirectory
 
 
 APP_ID = "io.github.zelda19.AmeToolkit"
-# The loader, libc, graphics drivers and their vendor dispatch stay on the host.
 HOST_LIBS = re.compile(
     r"lib(c|dl|m|mvec|pthread|rt|resolv|util|nss_\w+|anl|GL\w*|EGL|vulkan|drm\w*|gbm)\.so\."
 )
@@ -59,7 +56,6 @@ def assemble(app, wheel):
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     subprocess.run([sys.executable, "-m", "installer", "--no-compile-bytecode",
                     "--destdir", app, "--prefix", "/usr", wheel], check=True)
-    # The wheel's shebang refers to the build machine. Use the portable launcher instead.
     (usr / "bin/ame").write_text('#!/bin/sh\nexec "$(dirname "$0")/../../AppRun" "$@"\n')
     copy(Path(__file__).with_name("AppRun"), app / "AppRun")
     for name in ("libadwaita-1.so.0", "libgtk-4.so.1"):
@@ -81,7 +77,9 @@ def assemble(app, wheel):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Assemble an x86-64 AppDir from a trusted Arch installation and an Ame wheel."
+    )
     parser.add_argument("wheel", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--tool", type=Path, required=True, help="Path to the appimagetool AppImage")
@@ -93,7 +91,6 @@ def main():
         app = Path(temp) / "Ame.AppDir"
         assemble(app, args.wheel.resolve(strict=True))
         subprocess.run(["desktop-file-validate", app / f"{APP_ID}.desktop"], check=True)
-        # appimagetool looks for the legacy .appdata.xml filename.
         metadata = app / "usr/share/metainfo" / f"{APP_ID}.metainfo.xml"
         subprocess.run(["appstreamcli", "validate", "--no-net", metadata], check=True)
         target = args.output.resolve()

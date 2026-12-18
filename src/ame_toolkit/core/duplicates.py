@@ -1,5 +1,3 @@
-"""Find identical regular files without moving or deleting them."""
-
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,7 +44,6 @@ def duplicates(folder: Path, hidden: bool = False, job: Job | None = None) -> Du
         seen.add(identity)
         sizes[info.st_size].append((path, metadata(info)))
 
-    # Only read contents when at least two independent files have the same length.
     total = sum(len(files) for files in sizes.values() if len(files) > 1)
     done = 0
     groups = []
