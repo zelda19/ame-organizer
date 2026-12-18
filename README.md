@@ -2,7 +2,7 @@
 
 <img src="assets/ame-profile.png" alt="Ame mascot" align="right" width="112">
 
-**v0.2.0 · Local Arch Linux build**
+**v0.3.0 · Local Arch Linux build**
 
 Find recent downloads, organize files, compare folder sizes, make browsable backups and inspect systemd services. The GTK 4 app and the `ame` command use the same local file operations. No daemon, account, network connection or administrator access is needed at runtime.
 
@@ -33,17 +33,17 @@ From the repository root, create a local source archive with GNU tar. This inclu
 
 ```bash
 tar --exclude=__pycache__ --exclude='*.egg-info' \
-  --transform='flags=r;s,^,ame-toolkit-0.2.0/,' \
-  -czf packaging/arch/ame-toolkit-0.2.0.tar.gz \
+  --transform='flags=r;s,^,ame-toolkit-0.3.0/,' \
+  -czf packaging/arch/ame-toolkit-0.3.0.tar.gz \
   README.md pyproject.toml organizer.py src tests data assets/ame-profile.png
 cd packaging/arch
 makepkg --cleanbuild --force
-sudo pacman -U ./ame-toolkit-0.2.0-1-any.pkg.tar.zst
+sudo pacman -U ./ame-toolkit-0.3.0-1-any.pkg.tar.zst
 ```
 
 Run `makepkg` as your regular user. The check phase runs unit tests and validates the desktop and AppStream files. Only use this recipe with your own trusted checkout. It skips the checksum for the locally generated source archive.
 
-Open **Ame Toolkit** from the app launcher or run `ame`. Home shows storage and the most recent cleanup when there is history. Use **Ctrl+1** through **Ctrl+8** to switch pages in sidebar order. On a narrow window, use the sidebar button or **F9**. **Esc** cancels a running job between files. **Ctrl+Q** closes the window.
+Open **Ame Toolkit** from the app launcher or run `ame`. Home shows storage and the most recent cleanup when there is history. Use **Ctrl+1** through **Ctrl+9** to switch pages in sidebar order. **Ctrl+,** opens Settings. On a narrow window, use the sidebar button or **F9**. **Esc** cancels a running job between files. **Ctrl+Q** closes the window.
 
 ## Use the command line
 
@@ -61,6 +61,11 @@ ame services --user --state failed
 ame services network                 # Search names and descriptions
 ame history --limit 10
 ame history --kind organize --details
+ame notes --add "Check the latest mockup"
+ame notes mockup
+ame notes --show 1
+ame projects --add ~/Projects/ame-organizer
+ame projects --status ~/Projects/ame-organizer
 ame backup ~/Documents /mnt/Archive  # Preview an existing destination
 ame backup ~/Documents /mnt/Archive --apply
 ```
@@ -68,6 +73,14 @@ ame backup ~/Documents /mnt/Archive --apply
 **Recent Files** sorts by modification time, searches recursively and skips hidden paths and symbolic links. Activate a result in the app to open it with the desktop's default application.
 
 **Storage** includes hidden files, skips symbolic links and reports partial results for unreadable paths. Folder sizes sum logical file lengths, including each hard-linked name. They can differ from allocated disk space.
+
+## Notes and projects
+
+Create, search, edit and delete plain text in **Quick Notes**. The first line becomes the title. Save explicitly, or discard changes when closing. Use `ame notes --add -` to read a note from standard input instead of putting it in shell history.
+
+Save a local folder in **Projects** and expand it to open it, inspect Git status or remove the shortcut. Removing a shortcut leaves the folder intact. Check Git status only for trusted repositories. Git can use local repository configuration. The report includes staged and unstaged changes, untracked items, conflicts and the last known upstream comparison. It never fetches. Git is optional.
+
+Notes and shortcut paths live in `$XDG_DATA_HOME/ame-toolkit/workspace.sqlite3`, defaulting to `~/.local/share/ame-toolkit/workspace.sqlite3`. This is local, unencrypted storage. Uninstalling the app keeps it.
 
 ## Services and activity
 

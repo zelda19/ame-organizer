@@ -179,10 +179,48 @@ def show_history(args):
     return 0
 
 
+def show_notes(args):
+    from .core.workspace import notes, save_note
+
+    if args.add is not None:
+        body = sys.stdin.read() if args.add == "-" else args.add
+        print(f"Saved note {save_note(body).id}.")
+        return 0
+    matches = [note for note in notes() if args.query.casefold() in note.body.casefold()]
+    if args.show:
+        for note in matches:
+            if note.id == args.show:
+                print(note.body)
+                return 0
+        raise ValueError("Note not found.")
+    if not matches:
+        print("No matching notes.")
+    for note in matches:
+        print(f"{note.id}\t{note.modified}\t{note.title}")
+    return 0
+
+
+def show_projects(args):
+    from .core.workspace import add_project, git_status, projects
+
+    if args.add:
+        print(f"Saved project: {add_project(args.add)}")
+    elif args.status:
+        report = git_status(args.status)
+        print(f"{report.branch}\n{report.summary}\n{report.tracking}")
+    else:
+        paths = projects()
+        if not paths:
+            print("No saved projects.")
+        for path in paths:
+            print(path)
+    return 0
+
+
 def dispatch(parser, argv):
     args = parser.parse_args(argv)
     errors = (OSError, ValueError)
-    if args.run in (organize, show_history):
+    if args.run in (organize, show_history, show_notes, show_projects):
         import sqlite3
         errors += (sqlite3.Error,)
     try:
@@ -234,4 +272,15 @@ def main():
     history.add_argument("--limit", type=positive, default=20, help="Number of recent operations (default 20)")
     history.add_argument("--details", action="store_true", help="Show paths and current cleanup states")
     history.set_defaults(run=show_history)
+    notes = commands.add_parser("notes", help="Search or add local notes")
+    notes.add_argument("query", nargs="?", default="")
+    action = notes.add_mutually_exclusive_group()
+    action.add_argument("--add", metavar="TEXT", help="Save a note, or use - to read standard input")
+    action.add_argument("--show", metavar="ID", type=positive, help="Print one note")
+    notes.set_defaults(run=show_notes)
+    projects = commands.add_parser("projects", help="List projects or inspect local Git status")
+    action = projects.add_mutually_exclusive_group()
+    action.add_argument("--add", type=Path, metavar="FOLDER", help="Save a project shortcut")
+    action.add_argument("--status", type=Path, metavar="FOLDER", help="Inspect a trusted Git checkout")
+    projects.set_defaults(run=show_projects)
     return dispatch(parser, sys.argv[1:])

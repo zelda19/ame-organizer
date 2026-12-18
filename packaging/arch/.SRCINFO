@@ -1,6 +1,6 @@
 pkgbase = ame-toolkit
 	pkgdesc = Organize downloads, inspect storage and create local backups
-	pkgver = 0.2.0
+	pkgver = 0.3.0
 	pkgrel = 1
 	url = https://github.com/zelda19/ame-organizer
 	arch = any
@@ -15,7 +15,9 @@ pkgbase = ame-toolkit
 	depends = python-gobject
 	depends = gtk4
 	depends = libadwaita
-	source = ame-toolkit-0.2.0.tar.gz
+	optdepends = git: inspect local project status
+	optdepends = systemd: view local service status
+	source = ame-toolkit-0.3.0.tar.gz
 	sha256sums = SKIP
 
 pkgname = ame-toolkit
