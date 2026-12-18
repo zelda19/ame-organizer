@@ -1,0 +1,30 @@
+# Local testing only. Confirm licensing and use a published, checksummed archive before distribution.
+pkgname=ame-toolkit
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Organize downloads, inspect storage and create local backups"
+arch=('any')
+url="https://github.com/zelda19/ame-organizer"
+license=('unknown')
+depends=('python' 'python-gobject' 'gtk4' 'libadwaita')
+makedepends=('python-build' 'python-setuptools' 'python-wheel' 'python-installer')
+checkdepends=('desktop-file-utils' 'appstream')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$pkgname-$pkgver"
+    python -m build --wheel --no-isolation
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    python -m unittest discover -v
+    desktop-file-validate data/*.desktop
+    appstreamcli validate --no-net data/*.metainfo.xml
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+}

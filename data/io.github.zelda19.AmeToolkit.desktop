@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ame Toolkit
+Comment=Organize files, inspect storage and create local backups
+Exec=ame
+Icon=io.github.zelda19.AmeToolkit
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=Files;Downloads;Storage;Backup;Organizer;
+StartupNotify=true
