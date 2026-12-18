@@ -25,7 +25,7 @@ def organize_arguments(parser):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="Move all matched files")
     mode.add_argument("--select", action="store_true", help="Approve each file before moving")
-    mode.add_argument("--undo", action="store_true", help="Confirm and undo the last cleanup")
+    mode.add_argument("--undo", action="store_true", help="Confirm and undo the last cleanup or rename")
     parser.set_defaults(run=organize, parser=parser)
 
 
@@ -34,14 +34,14 @@ def organize(args):
 
     if args.undo:
         if args.folder is not None:
-            print("Undo uses the last recorded cleanup; folder argument is ignored.")
+            print("Undo uses the last cleanup or rename. The folder argument is ignored.")
         plan = plan_undo()
         if not plan:
-            print("No cleanup to undo.")
+            print("No cleanup or rename to undo.")
             return 0
         for move in plan:
             print(f"Restore: {move.destination} -> {move.source}")
-        if input("Undo this cleanup? [y/N]: ").strip().lower() not in ("y", "yes"):
+        if input("Undo this file batch? [y/N]: ").strip().lower() not in ("y", "yes"):
             print("Cancelled. Nothing changed.")
             return 0
         result = execute(undo_moves, plan)
@@ -123,17 +123,19 @@ def show_disk(args):
 
 def backup(args):
     from .core.backup import apply_backup, plan_backup
+    from .core.inspect import format_count
 
     plan = plan_backup(args.source, args.destination)
     print(f"Source: {plan.source}\nTarget: {plan.target}")
-    print(f"{plan.count} files, {plan.size} bytes, {len(plan.omissions)} omissions")
+    print(f"{format_count(plan.count)}, {format_count(plan.size, 'byte')}, "
+          f"{format_count(len(plan.omissions), 'omission')}")
     for omission in plan.omissions:
         print(f"Skipped: {omission}")
     if not args.apply:
         print("Preview only. Nothing changed.")
         return 0
     result = execute(apply_backup, plan)
-    print(f"Copied: {result.copied} file(s).")
+    print(f"Copied: {format_count(result.copied)}.")
     if result.location:
         print(f"Backup: {result.location}")
     if result.warning:
@@ -221,14 +223,14 @@ def show_projects(args):
 
 def show_duplicates(args):
     from .core.duplicates import duplicates
-    from .core.inspect import format_size
+    from .core.inspect import format_count, format_size
 
     report = duplicates(args.folder, args.hidden)
     for group in report.groups:
         print(f"{len(group.files)} copies · {format_size(group.size)} each")
         for path in group.files:
             print(f"  {path}")
-    print(f"{report.scanned} files scanned · {len(report.groups)} groups · "
+    print(f"{format_count(report.scanned)} scanned · {format_count(len(report.groups), 'group')} · "
           f"{format_size(report.extra_bytes)} in extra copies")
     for warning in report.warnings:
         print(f"Partial results: {warning}", file=sys.stderr)
@@ -236,6 +238,7 @@ def show_duplicates(args):
 
 
 def rename_files(args):
+    from .core.inspect import format_count
     from .core.rename import RenameRule, apply_renames, plan_renames
 
     find, replacement = args.replace or ("", "")
@@ -245,10 +248,10 @@ def rename_files(args):
         conflict = f" [{item.conflict}]" if item.conflict else ""
         print(f"{item.move.source.name} → {item.move.destination.name}{conflict}")
     if not args.apply:
-        print(f"Preview: {len(plan)} file(s). Nothing changed.")
+        print(f"Preview: {format_count(len(plan))}. Nothing changed.")
         return 0
     result = execute(apply_renames, plan)
-    print(f"Renamed: {len(result.completed)} file(s).")
+    print(f"Renamed: {format_count(len(result.completed))}.")
     if result.warning:
         print(result.warning, file=sys.stderr)
     if result.error:

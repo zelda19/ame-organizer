@@ -64,7 +64,7 @@ The image inherits the build machine's minimum libc requirements. Build on a com
 
 ## Desktop controls
 
-Open **Ame Toolkit** from the app launcher or run `ame`. Home shows storage and the most recent cleanup when there is history. Use **Ctrl+1** through **Ctrl+9** to switch pages in sidebar order. **Ctrl+D** opens Duplicates, **Ctrl+R** opens Batch Rename and **Ctrl+,** opens Settings. On a narrow window, use the sidebar button or **F9**. **Esc** cancels a running job between files. **Ctrl+Q** closes the window.
+Open **Ame Toolkit** from the app launcher or run `ame`. Home shows storage and the most recent file batch when there is history. Use **Ctrl+1** through **Ctrl+9** to switch pages in sidebar order. **Ctrl+D** opens Duplicates, **Ctrl+R** opens Batch Rename and **Ctrl+,** opens Settings. On a narrow window, use the sidebar button or **F9**. **Esc** cancels a running job between files. **Ctrl+Q** closes the window.
 
 ## Use the command line
 
@@ -73,7 +73,7 @@ ame --version
 ame organize ~/Downloads             # Preview
 ame organize ~/Downloads --select    # Ask about each file before moving any
 ame organize ~/Downloads --apply     # Move all matches now
-ame organize --undo                  # Preview and confirm the last cleanup
+ame organize --undo                  # Preview and confirm the last cleanup or rename
 ame recent                           # Newest 10 across Downloads, Documents and Pictures
 ame recent ~/Projects --limit 5
 ame disk                             # Capacity for the home filesystem
@@ -104,7 +104,7 @@ ame backup ~/Documents /mnt/Archive --apply
 
 **Duplicates** compares nonempty regular files recursively. It skips links and hidden entries by default and counts hard-linked names once. Only files with matching lengths need a SHA-256 digest. Expand a group to open its containing folders. The size estimate counts logical bytes in extra copies. The scan never removes anything.
 
-**Batch Rename** changes regular filenames directly inside one folder. Search text is literal and case-sensitive. It filters the matching stems before prefix, numbering and suffix rules are applied. The last extension stays intact. Numbers follow the sorted preview order, even if you select a subset. Hidden files, links and subfolders stay unchanged.
+**Batch Rename** changes regular filenames directly inside one folder. Search text is literal and case-sensitive. It filters the matching stems before prefix, numbering and suffix rules are applied. The last extension stays intact. Numbers follow the sorted preview order, even if you select a subset. Hidden files, links and subfolders stay unchanged. Ame reserves its own settings and database paths, including SQLite journal files.
 
 The desktop preview flags conflicts and supports selecting individual changes. The CLI previews by default and rejects the entire `--apply` request if any names conflict. Names in use, including those involved in swaps, stay reserved. Renames use the same signature checks and recovery history as organizer moves. **Undo last file batch** or `ame organize --undo` previews the most recent eligible batch across both tools. Check the displayed paths before confirming.
 
@@ -120,7 +120,7 @@ Notes and shortcut paths live in `$XDG_DATA_HOME/ame-toolkit/workspace.sqlite3`,
 
 **Services** lists the systemd service units currently known to the system or user manager. Search by unit name or description, filter by active state and refresh on demand. Each row includes the active state, substate and load state. The viewer uses a fixed, read-only `systemctl list-units` command with a five-second timeout. No administrator privileges are needed. The other tools work without systemd.
 
-**Activity** shows organizer, rename, undo and backup operations, newest first. Select an entry for its result, file counts, paths and any error. Organizer and undo details show the current state of each file in the related batch. Older batches appear with unknown dates. Use `ame history --kind organize|rename|undo|backup` with one kind at a time. The default is 20 operations.
+**Activity** shows organizer, rename, undo and backup operations, newest first. Select an entry for its result, file counts, paths and any error. Organizer, rename and undo details show the current state of each file in the related batch. Older batches appear with unknown dates. Use `ame history --kind organize|rename|undo|backup` with one kind at a time. The default is 20 operations.
 
 Operation summaries are stored locally in a separate table in the original cleanup database. Reads and previews leave no activity entry. An interrupted process may leave recovery records without a summary. Backing up a folder that contains the database skips logging to preserve the source.
 
@@ -142,7 +142,7 @@ Only regular files directly inside the selected folder are matched. Hidden files
 
 Existing names are reserved. A collision becomes `resume (1).pdf`, then `resume (2).pdf`, and so on. A move requires hard-link support on the same filesystem. Destination directories must be free of symbolic links.
 
-Ame checks file identity and SHA-256 signatures and records each operation in the original `~/.local/state/ame-organizer/history.sqlite3`. **Undo last cleanup** checks the last pending or moved batch, including pre-upgrade history, and asks for confirmation. Missing, changed or replaced files and occupied original paths can prevent undo. If interrupted, inspect the results and try undo. Completed work remains recorded. History contains no backup of file contents.
+Ame checks file identity and SHA-256 signatures and records each operation in the original `~/.local/state/ame-organizer/history.sqlite3`. **Undo last file batch** checks the last pending or moved batch, including pre-upgrade history, and asks for confirmation. Missing, changed or replaced files and occupied original paths can prevent undo. If interrupted, inspect the results and try undo. Completed work remains recorded. History contains no backup of file contents.
 
 ## Back up and restore
 

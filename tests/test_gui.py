@@ -1,6 +1,8 @@
 """Opt-in GTK checks. Use a disposable display and a private D-Bus session."""
 
 import os
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -26,6 +28,7 @@ class WindowTests(unittest.TestCase):
         self.home = Path(tmp.name)
         self.enterContext(patch.dict(os.environ, {
             "HOME": tmp.name, "XDG_CONFIG_HOME": str(self.home / "config"),
+            "XDG_DATA_HOME": str(self.home / "data"),
         }))
         for name in ("Downloads", "Pictures", "Documents", "Copies"):
             (self.home / name).mkdir()
@@ -55,19 +58,27 @@ class WindowTests(unittest.TestCase):
         self.wait(lambda: self.window.split.get_collapsed())
         self.assertTrue(self.window.toggle.get_visible())
 
+    def widgets(self, parent, kind):
+        if isinstance(parent, kind):
+            yield parent
+        child = parent.get_first_child()
+        while child:
+            yield from self.widgets(child, kind)
+            child = child.get_next_sibling()
+
+    def activate_row(self, parent, title):
+        from gi.repository import Adw
+        for item in self.widgets(parent, Adw.ActionRow):
+            if item.get_title() == title:
+                item.activate()
+                return
+        self.fail(f"Missing row {title}")
+
     def click(self, parent, text):
         from gi.repository import Gtk
-
-        def descendants(widget):
-            yield widget
-            child = widget.get_first_child()
-            while child:
-                yield from descendants(child)
-                child = child.get_next_sibling()
-
-        buttons = [item for item in descendants(parent) if isinstance(item, Gtk.Button)]
+        buttons = list(self.widgets(parent, Gtk.Button))
         for item in buttons:
-            if (item.get_label() or "").replace("_", "") == text:
+            if (item.get_label() or item.get_tooltip_text() or "").replace("_", "") == text:
                 self.assertTrue(item.is_sensitive())
                 item.emit("clicked")
                 return
@@ -91,7 +102,7 @@ class WindowTests(unittest.TestCase):
         self.click(page, "Move 1 selected…")
         self.respond("Move")
         self.assertFalse(file.exists())
-        self.click(page, "Undo last cleanup…")
+        self.click(page, "Undo last file batch…")
         self.respond("Restore")
         self.assertEqual(file.read_text(), "keep")
 
@@ -123,14 +134,108 @@ class WindowTests(unittest.TestCase):
 
     def page_text(self, widget):
         from gi.repository import Gtk
-        if isinstance(widget, Gtk.Label):
-            return widget.get_text()
-        lines = []
-        child = widget.get_first_child()
-        while child:
-            lines.append(self.page_text(child))
-            child = child.get_next_sibling()
-        return "\n".join(lines)
+        return "\n".join(label.get_text() for label in self.widgets(widget, Gtk.Label))
+
+    def test_notes_save_search_discard_edit_and_delete(self):
+        from ame_toolkit.core.workspace import notes
+        from gi.repository import Adw, Gtk
+
+        self.window.navigate("Quick Notes")
+        self.wait(lambda: self.window.job is None)
+        page = self.window.pages["Quick Notes"]
+        self.click(page, "New note")
+        dialog = self.window.get_visible_dialog()
+        buffer = next(self.widgets(dialog, Gtk.TextView)).get_buffer()
+        buffer.set_text("Review & edit\nSecond line")
+        self.assertFalse(dialog.get_can_close())
+        self.respond("Save")
+        self.assertIn("Review & edit", self.page_text(page.results))
+        page.search.set_text("missing")
+        self.wait(lambda: "No matching" in self.page_text(page.results))
+        page.search.set_text("SECOND")
+        self.wait(lambda: "Review & edit" in self.page_text(page.results))
+        self.activate_row(page.results, "Review & edit")
+        dialog = self.window.get_visible_dialog()
+        next(self.widgets(dialog, Gtk.TextView)).get_buffer().set_text("Discard this")
+        dialog.close()
+        self.wait(lambda: isinstance(self.window.get_visible_dialog(), Adw.AlertDialog))
+        self.respond("Discard")
+        self.assertEqual(notes()[0].title, "Review & edit")
+        self.activate_row(page.results, "Review & edit")
+        dialog = self.window.get_visible_dialog()
+        next(self.widgets(dialog, Gtk.TextView)).get_buffer().set_text("Edited")
+        self.respond("Save")
+        self.assertEqual(notes()[0].body, "Edited")
+        self.activate_row(page.results, "Edited")
+        self.click(self.window.get_visible_dialog(), "Delete note")
+        self.respond("Delete")
+        self.assertEqual(notes(), ())
+
+    @unittest.skipUnless(shutil.which("git"), "Git is optional")
+    def test_project_shortcut_status_and_removal(self):
+        from gi.repository import Adw
+
+        project = self.home / "Documents"
+        subprocess.run(["git", "init", "-q", "-b", "draft", project], check=True)
+        file = project / "untouched.txt"
+        file.write_text("keep")
+        self.window.navigate("Projects")
+        self.wait(lambda: self.window.job is None)
+        page = self.window.pages["Projects"]
+        page.add(project)
+        self.wait(lambda: self.window.job is None)
+        next(self.widgets(page.results, Adw.ExpanderRow)).set_expanded(True)
+        self.activate_row(page.results, "Check Git status")
+        self.wait(lambda: self.window.job is None)
+        self.assertIn("draft", self.page_text(page.results))
+        self.assertIn("1 untracked", self.page_text(page.results))
+        self.activate_row(page.results, "Remove shortcut…")
+        self.respond("Remove")
+        self.assertIn("Your saved projects", self.page_text(page.results))
+        self.assertEqual(file.read_text(), "keep")
+
+    def test_duplicate_groups_reveal_both_paths_and_clear_after_options_change(self):
+        from gi.repository import Adw
+
+        for name in ("original", "copy"):
+            (self.home / "Downloads" / name).write_text("identical")
+        self.window.navigate("Duplicates")
+        page = self.window.pages["Duplicates"]
+        self.click(page, "Find duplicates")
+        self.wait(lambda: self.window.job is None)
+        item, = self.widgets(page.results, Adw.ExpanderRow)
+        self.assertIn("1 group ·", self.page_text(page.results))
+        self.assertIn("2 copies", item.get_subtitle())
+        item.set_expanded(True)
+        self.assertIn("original", self.page_text(item))
+        self.assertIn("copy", self.page_text(item))
+        page.hidden.set_active(True)
+        self.assertIsNone(page.results.get_first_child())
+
+    def test_batch_rename_skips_conflicts_and_requires_approval(self):
+        folder = self.home / "Downloads"
+        for name in ("draft A", "draft B", "final B"):
+            (folder / name).write_text(name)
+        self.window.navigate("Batch Rename")
+        page = self.window.pages["Batch Rename"]
+        page.fields[0].set_text("draft")
+        page.fields[1].set_text("final")
+        self.click(page, "Preview names")
+        self.wait(lambda: self.window.job is None)
+        self.assertIn("Name already in use", self.page_text(page.results))
+        self.assertIn("1 available · 1 conflict\n", self.page_text(page.results))
+        self.click(page, "Select all available")
+        self.click(page, "Rename 1 selected…")
+        self.respond("Cancel")
+        self.assertFalse((folder / "final A").exists())
+        self.click(page, "Rename 1 selected…")
+        self.respond("Rename")
+        self.assertEqual((folder / "final A").read_text(), "draft A")
+        self.assertEqual((folder / "final B").read_text(), "final B")
+        self.click(page, "Undo last file batch…")
+        self.respond("Restore")
+        self.assertEqual((folder / "draft A").read_text(), "draft A")
+        self.assertFalse((folder / "final A").exists())
 
     def test_services_read_only_filters_and_failure(self):
         from .test_services import SERVICES
@@ -142,6 +247,7 @@ class WindowTests(unittest.TestCase):
             self.wait(lambda: self.window.job is None)
             page = self.window.pages["Services"]
             self.assertIn("Network & sync", self.page_text(page.results))
+            self.assertIn("Updated", page.header.get_text())
             page.search.set_text("music")
             self.wait(lambda: "alpha.service" not in self.page_text(page.results))
             self.assertIn("zeta.service", self.page_text(page.results))
@@ -153,6 +259,17 @@ class WindowTests(unittest.TestCase):
             self.wait(lambda: self.window.job is None)
             self.assertIn("--user", run.call_args.args[0])
             self.assertIn("Manager unavailable", self.page_text(page.results))
+            self.assertNotIn("Updated", page.header.get_text())
+
+    def test_cancelled_service_refresh_clears_busy_message(self):
+        from ame_toolkit.core.jobs import Cancelled
+
+        with patch("ame_toolkit.monitor.services", side_effect=Cancelled):
+            self.window.navigate("Services")
+            self.wait(lambda: self.window.job is None)
+        header = self.window.pages["Services"].header.get_text()
+        self.assertNotIn("Reading", header)
+        self.assertNotIn("Updated", header)
 
     def test_activity_shows_moves_and_details(self):
         from ame_toolkit.core.organizer import apply_moves, plan_moves

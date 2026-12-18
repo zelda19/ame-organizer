@@ -19,6 +19,7 @@ class Sandbox(unittest.TestCase):
         self.downloads.mkdir()
         self.enterContext(patch.dict(os.environ, {
             "HOME": tmp.name, "XDG_CONFIG_HOME": str(self.home / "config"),
+            "XDG_DATA_HOME": str(self.home / "data"),
             "PYTHONPATH": str(ROOT / "src"), "DISPLAY": "", "WAYLAND_DISPLAY": "",
         }))
 

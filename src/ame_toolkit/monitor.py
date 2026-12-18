@@ -24,7 +24,7 @@ class Services(Page):
         self.state.connect("notify::selected", lambda *_: self.display())
         self.search = Gtk.SearchEntry(placeholder_text="Search names and descriptions")
         self.search.connect("search-changed", lambda *_: self.display())
-        self.header = label("Read-only snapshot of services known to systemd.", "dim-label")
+        self.header = label("", "dim-label")
         self.body.append(group(self.scope, self.state))
         self.body.append(self.search)
         self.body.append(actions(button("_Refresh", self.enter, True),
@@ -42,7 +42,7 @@ class Services(Page):
         self.snapshot = ()
         self.problem = None
         clear(self.results)
-        self.header.set_text("Reading service status…")
+        self.header.set_text("Read-only snapshot of services known to systemd.")
 
         def request(job):
             try:
@@ -54,7 +54,8 @@ class Services(Page):
 
     def received(self, result):
         self.snapshot, self.problem = result
-        self.header.set_text(f"Read-only · Updated {datetime.now():%H:%M:%S}")
+        if not self.problem:
+            self.header.set_text(f"Read-only · Updated {datetime.now():%H:%M:%S}")
         self.display()
 
     def display(self):

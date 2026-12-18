@@ -57,7 +57,7 @@ class Home(Page):
             counts = [f"{n} {state}" for state, n in (
                 ("moved", batch.moved), ("pending", batch.pending), ("undone", batch.undone),
                 ("failed", batch.failed)) if n]
-            self.results.append(group(row("Latest cleanup", " · ".join(counts),
+            self.results.append(group(row("Latest file batch", " · ".join(counts),
                                           "document-open-recent-symbolic",
                                           lambda: self.window.navigate("Activity"))))
 

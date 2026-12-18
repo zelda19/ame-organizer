@@ -5,7 +5,7 @@ from pathlib import Path
 from gi.repository import Adw, Gtk
 
 from .core.duplicates import duplicates
-from .core.inspect import format_size
+from .core.inspect import format_count, format_size
 from .core.rename import RenameRule, apply_renames, plan_renames
 from .operations import BatchPage
 from .widgets import Page, actions, button, clear, folder_row, group, label, listing, row
@@ -36,9 +36,9 @@ class Duplicates(Page):
         self.window.work("Comparing files", lambda job: duplicates(folder, hidden, job), self.display)
 
     def display(self, report):
-        self.results.append(label(f"{report.scanned} files scanned", "heading"))
+        self.results.append(label(f"{format_count(report.scanned)} scanned", "heading"))
         if report.groups:
-            self.results.append(label(f"{len(report.groups)} groups · {format_size(report.extra_bytes)} "
+            self.results.append(label(f"{format_count(len(report.groups), 'group')} · {format_size(report.extra_bytes)} "
                                       "in extra copies", "title-3"))
             self.results.append(label("Select a file to open its containing folder.", "dim-label"))
             self.results.append(listing(report.groups, self.duplicate_row))
@@ -99,7 +99,8 @@ class Rename(BatchPage):
             self.results.append(label("No filenames would change. Try another rule."))
             return
         safe = tuple(item for item in items if not item.conflict)
-        self.results.append(label(f"{len(safe)} available · {len(items) - len(safe)} conflicts", "heading"))
+        conflicts = format_count(len(items) - len(safe), "conflict")
+        self.results.append(label(f"{len(safe)} available · {conflicts}", "heading"))
         selected = set()
         checks = []
         rename = button("_Rename selected…", lambda: self.confirm_names(
@@ -152,5 +153,5 @@ class Rename(BatchPage):
             self.window.work("Renaming files", lambda job: apply_renames(selected, job),
                              lambda result: self.finished(result, False, renamed=True))
 
-        self.window.confirm(f"Rename {len(selected)} file(s)?", f"Files will stay in {self.folder}.",
+        self.window.confirm(f"Rename {format_count(len(selected))}?", f"Files will stay in {self.folder}.",
                             "Rename", apply, scroll)

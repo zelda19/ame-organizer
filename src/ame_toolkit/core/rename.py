@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import stat
 
-from .activity import check_directory
+from ..settings import config_file
+from .activity import check_directory, history_path
 from .jobs import Job
 from .organizer import Move, MoveResult, apply_moves, metadata
+from .workspace import workspace_path
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,16 @@ class RenameRule:
 class RenameItem:
     move: Move
     conflict: str | None
+
+
+def _reserved_paths() -> set[Path]:
+    settings = config_file()
+    paths = {settings.parent.resolve() / settings.name}
+    for database in (history_path(), workspace_path()):
+        parent = database.parent.resolve()
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            paths.add(parent / (database.name + suffix))
+    return paths
 
 
 def plan_renames(folder: Path, rule: RenameRule, job: Job | None = None) -> tuple[RenameItem, ...]:
@@ -63,12 +75,15 @@ def plan_renames(folder: Path, rule: RenameRule, job: Job | None = None) -> tupl
         moves.append(Move(path, path.with_name(name), fingerprint, anchor))
 
     counts = Counter(move.destination for move in moves)
+    reserved = _reserved_paths()
     items = []
     for move in moves:
         job.check()
         target = move.destination
         conflict = None
-        if maximum > 0 and len(os.fsencode(target.name)) > maximum:
+        if move.source in reserved or target in reserved:
+            conflict = "Reserved for Ame Toolkit data"
+        elif maximum > 0 and len(os.fsencode(target.name)) > maximum:
             conflict = "Name too long"
         elif counts[target] > 1:
             conflict = "Multiple files would have this name"

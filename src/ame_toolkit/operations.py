@@ -5,23 +5,23 @@ from pathlib import Path
 from gi.repository import Gtk
 
 from .core.backup import apply_backup, plan_backup
-from .core.inspect import format_size
+from .core.inspect import format_count, format_size
 from .core.organizer import apply_moves, plan_moves, plan_undo, undo_moves
 from .widgets import Page, actions, button, clear, folder_row, group, label, listing, row
 
 
 class BatchPage(Page):
     def undo(self):
-        self.window.work("Checking cleanup history", plan_undo, self.confirm_undo)
+        self.window.work("Checking file history", plan_undo, self.confirm_undo)
 
     def confirm_undo(self, plan):
         if not plan:
-            self.window.toast("No cleanup to undo.")
+            self.window.toast("No cleanup or rename to undo.")
             return
         preview = listing(plan, lambda item: row(str(item.destination), f"Restore to {item.source}"))
         scroll = Gtk.ScrolledWindow(child=preview, min_content_height=170,
                                     hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.window.confirm("Undo last file batch?", f"Restore {len(plan)} file(s) to their original locations.",
+        self.window.confirm("Undo last file batch?", f"Restore the original paths for {format_count(len(plan))}.",
                             "Restore", lambda: self.execute(plan, True), scroll)
 
     def execute(self, plan, undo):
@@ -33,7 +33,7 @@ class BatchPage(Page):
         clear(self.results)
         action = "restored" if undo else "renamed" if renamed else "moved"
         status = "Cancelled. " if result.cancelled else "Stopped. " if result.error else ""
-        self.results.append(label(f"{status}{len(result.completed)} file(s) {action}", "title-3"))
+        self.results.append(label(f"{status}{format_count(len(result.completed))} {action}", "title-3"))
         if result.warning:
             self.results.append(label(result.warning, "warning"))
         if result.error:
@@ -50,7 +50,7 @@ class Organizer(BatchPage):
         self.location = folder_row(window, "Organize files in", self.choose, self.folder)
         self.body.append(group(self.location))
         self.body.append(actions(button("_Preview moves", self.enter, True),
-                                 button("_Undo last cleanup…", self.undo)))
+                                 button("_Undo last file batch…", self.undo)))
         self.body.append(self.results)
 
     def enter(self):
@@ -108,7 +108,7 @@ class Organizer(BatchPage):
         preview = listing(selected, lambda item: row(item.source.name, str(item.destination)))
         scroll = Gtk.ScrolledWindow(child=preview, min_content_height=150,
                                     hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.window.confirm(f"Move {len(selected)} file(s)?",
+        self.window.confirm(f"Move {format_count(len(selected))}?",
                             "Check the destinations before moving these files.",
                             "Move", lambda: self.execute(selected, False), scroll)
 
@@ -150,15 +150,15 @@ class Backup(Page):
     def display(self, plan):
         self.results.append(label("Backup preview", "heading"))
         self.results.append(group(row("Source", str(plan.source)), row("New folder", str(plan.target)),
-                                  row(f"{plan.count} files · {format_size(plan.size)}",
-                                      f"{plan.size:,} bytes · {len(plan.omissions)} skipped")))
+                                  row(f"{format_count(plan.count)} · {format_size(plan.size)}",
+                                      f"{format_count(plan.size, 'byte')} · {len(plan.omissions)} skipped")))
         self.results.append(actions(button("_Create backup…", lambda: self.confirm(plan), True)))
         if plan.omissions:
             self.results.append(label("Skipped items", "heading"))
             self.results.append(listing(plan.omissions, lambda item: row(item)))
 
     def confirm(self, plan):
-        self.window.confirm("Create backup?", f"Copy {plan.count} files to {plan.target}?",
+        self.window.confirm("Create backup?", f"Copy {format_count(plan.count)} to {plan.target}?",
                             "Create", lambda: self.window.work("Backing up",
                             lambda job: apply_backup(plan, job), self.finished))
 
@@ -166,7 +166,7 @@ class Backup(Page):
         clear(self.results)
         title = "Backup cancelled" if result.cancelled else "Backup stopped" if result.error else "Backup complete"
         self.results.append(label(title, "title-3"))
-        self.results.append(label(f"{result.copied} file(s) copied"))
+        self.results.append(label(f"{format_count(result.copied)} copied"))
         if result.location:
             self.results.append(group(row("Open folder", str(result.location), "folder-open-symbolic",
                                           lambda: self.open_file(result.location))))

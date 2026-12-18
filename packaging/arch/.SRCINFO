@@ -18,6 +18,6 @@ pkgbase = ame-toolkit
 	optdepends = git: inspect local project status
 	optdepends = systemd: view local service status
 	source = ame-toolkit-1.0.0.tar.gz
-	sha256sums = c929148bb3951e8943aafca094dbb51709f7c019157466e79be831885973a0b0
+	sha256sums = 8c0724338f9428a1632b651b09994220a375d977f42c2ea093f4347d2ccaf5dd
 
 pkgname = ame-toolkit

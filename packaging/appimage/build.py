@@ -92,9 +92,13 @@ def main():
     with TemporaryDirectory(prefix="ame-image-") as temp:
         app = Path(temp) / "Ame.AppDir"
         assemble(app, args.wheel.resolve(strict=True))
+        subprocess.run(["desktop-file-validate", app / f"{APP_ID}.desktop"], check=True)
+        # appimagetool looks for the legacy .appdata.xml filename.
+        metadata = app / "usr/share/metainfo" / f"{APP_ID}.metainfo.xml"
+        subprocess.run(["appstreamcli", "validate", "--no-net", metadata], check=True)
         target = args.output.resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run([args.tool.resolve(strict=True), "--appimage-extract-and-run",
+        subprocess.run([args.tool.resolve(strict=True), "--appimage-extract-and-run", "--no-appstream",
                         "--runtime-file", args.runtime.resolve(strict=True),
                         "--mksquashfs-opt=-processors", "--mksquashfs-opt=4", app, target],
                        check=True, env={**os.environ, "ARCH": "x86_64"})

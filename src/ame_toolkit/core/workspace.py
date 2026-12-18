@@ -152,7 +152,7 @@ def git_status(folder: Path, job: Job | None = None) -> GitStatus:
     env.update(GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", LC_ALL="C")
     command = ["git", "--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false",
                "-C", str(folder), "status", "--porcelain=v2", "--branch", "-z",
-               "--ignore-submodules=all", "--untracked-files=normal"]
+               "--ignore-submodules=none", "--untracked-files=normal"]
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                                 env=env, timeout=10)
