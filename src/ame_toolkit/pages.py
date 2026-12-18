@@ -5,7 +5,7 @@ from pathlib import Path
 
 from gi.repository import Adw, GLib, Gtk
 
-from . import settings
+from . import __version__, settings
 from .core.activity import history
 from .core.inspect import disk, format_size, recent
 from .core.organizer import latest_batch
@@ -25,7 +25,7 @@ class Home(Page):
         titles = vertical(4)
         titles.set_valign(Gtk.Align.CENTER)
         titles.append(label("Ame Toolkit", "title-1"))
-        titles.append(label("Files and services on this computer", "dim-label"))
+        titles.append(label("Files, projects and notes", "dim-label"))
         intro.append(titles)
         self.body.append(intro)
         self.body.append(group(
@@ -141,11 +141,21 @@ class Preferences(Page):
         self.appearance = Adw.ComboRow(title="Appearance",
                                        model=Gtk.StringList.new(["System", "Light", "Dark"]))
         self.body.append(group(self.appearance))
-        self.body.append(label("Changes are saved on this computer. Moves and backups always need confirmation.",
+        self.body.append(label("Changes are saved on this computer. Moves, renames and backups always need confirmation.",
                                "dim-label"))
+        self.body.append(group(row("About Ame Toolkit", f"Version {__version__}", "help-about-symbolic",
+                                   self.about)))
         self.schemes = ("system", "light", "dark")
         self.refresh()
         self.appearance.connect("notify::selected", self.appearance_changed)
+
+    def about(self):
+        dialog = Adw.AboutDialog(application_name="Ame Toolkit",
+                                 application_icon="io.github.zelda19.AmeToolkit",
+                                 developer_name="zelda19", version=__version__,
+                                 website="https://github.com/zelda19/ame-organizer",
+                                 comments="Local tools for files, projects and notes.")
+        dialog.present(self.window)
 
     def refresh(self):
         prefs = self.window.settings

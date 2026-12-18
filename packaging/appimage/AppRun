@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export AME_ORIGINAL_LD_PATH="${LD_LIBRARY_PATH-}"
+export LD_LIBRARY_PATH="$root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export XDG_DATA_DIRS="$root/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GI_TYPELIB_PATH="$root/usr/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
+export PYTHONHOME="$root/usr"
+unset PYTHONPATH PYTHONSTARTUP
+# Restore the host library search path for the system apps we open.
+exec "$root/usr/bin/python3" -B -s -P -c '
+import os
+original = os.environ.pop("AME_ORIGINAL_LD_PATH")
+if original:
+    os.environ["LD_LIBRARY_PATH"] = original
+else:
+    os.environ.pop("LD_LIBRARY_PATH", None)
+os.environ.pop("PYTHONHOME", None)
+from ame_toolkit.cli import main
+raise SystemExit(main())
+' "$@"

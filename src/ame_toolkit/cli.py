@@ -4,6 +4,8 @@ import argparse
 from pathlib import Path
 import sys
 
+from . import __version__
+
 
 def execute(operation, plan):
     """Turn Ctrl+C into a request to stop between files while writing."""
@@ -286,6 +288,7 @@ def main():
         from .gui import run
         return run()
     parser = argparse.ArgumentParser(prog="ame", description="Ame Toolkit")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(required=True)
     organize_arguments(commands.add_parser("organize", help="Organize files by type"))
     recent = commands.add_parser("recent", help="Find recently modified files")
@@ -307,7 +310,7 @@ def main():
     units.add_argument("--state", help="Match an active state such as active, inactive or failed")
     units.add_argument("query", nargs="?", default="", help="Search unit names and descriptions")
     units.set_defaults(run=show_services, user=False)
-    history = commands.add_parser("history", help="Review organizer, undo and backup activity")
+    history = commands.add_parser("history", help="Review file operations and backups")
     history.add_argument("--kind", choices=("organize", "undo", "backup", "rename"))
     history.add_argument("--limit", type=positive, default=20, help="Number of recent operations (default 20)")
     history.add_argument("--details", action="store_true", help="Show paths and current cleanup states")

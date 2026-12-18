@@ -1,17 +1,17 @@
-# Local testing only. Confirm licensing and use a published, checksummed archive before distribution.
+# Local build. Confirm redistribution rights before distributing packages.
 pkgname=ame-toolkit
-pkgver=0.4.0
+pkgver=1.0.0
 pkgrel=1
-pkgdesc="Organize downloads, inspect storage and create local backups"
+pkgdesc="Native file, backup and project tools for Linux"
 arch=('any')
 url="https://github.com/zelda19/ame-organizer"
 license=('unknown')
-depends=('python' 'python-gobject' 'gtk4' 'libadwaita')
+depends=('python>=3.11' 'python-gobject' 'gtk4>=4.10' 'libadwaita>=1.7')
 optdepends=('git: inspect local project status' 'systemd: view local service status')
 makedepends=('python-build' 'python-setuptools' 'python-wheel' 'python-installer')
 checkdepends=('desktop-file-utils' 'appstream')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('c929148bb3951e8943aafca094dbb51709f7c019157466e79be831885973a0b0')
 
 build() {
     cd "$pkgname-$pkgver"

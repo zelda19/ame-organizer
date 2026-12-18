@@ -91,6 +91,8 @@ class Window(Adw.ApplicationWindow):
             self.rows[name] = item
             self.shortcut(f"page{index}", f"<Control>{key}", lambda n=name: self.navigate(n))
         self.nav.connect("row-activated", lambda _, item: self.navigate(list(self.pages)[item.get_index()]))
+        for name in ("Services", "Quick Notes", "Duplicates", "Settings"):
+            self.rows[name].set_margin_top(10)
         self.shortcut("sidebar", "F9", self.toggle_sidebar)
         self.shortcut("close", "<Control>q", self.close)
         self.shortcut("cancel", "Escape", self.cancel)
@@ -130,7 +132,7 @@ class Window(Adw.ApplicationWindow):
         self.split.set_show_sidebar(not collapsed)
 
     def navigate(self, name):
-        if self.job:
+        if self.job or self.get_visible_dialog():
             return
         self.nav.select_row(self.rows[name])
         self.header.set_title(name)

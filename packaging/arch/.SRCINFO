@@ -1,6 +1,6 @@
 pkgbase = ame-toolkit
-	pkgdesc = Organize downloads, inspect storage and create local backups
-	pkgver = 0.4.0
+	pkgdesc = Native file, backup and project tools for Linux
+	pkgver = 1.0.0
 	pkgrel = 1
 	url = https://github.com/zelda19/ame-organizer
 	arch = any
@@ -11,13 +11,13 @@ pkgbase = ame-toolkit
 	makedepends = python-setuptools
 	makedepends = python-wheel
 	makedepends = python-installer
-	depends = python
+	depends = python>=3.11
 	depends = python-gobject
-	depends = gtk4
-	depends = libadwaita
+	depends = gtk4>=4.10
+	depends = libadwaita>=1.7
 	optdepends = git: inspect local project status
 	optdepends = systemd: view local service status
-	source = ame-toolkit-0.4.0.tar.gz
-	sha256sums = SKIP
+	source = ame-toolkit-1.0.0.tar.gz
+	sha256sums = c929148bb3951e8943aafca094dbb51709f7c019157466e79be831885973a0b0
 
 pkgname = ame-toolkit

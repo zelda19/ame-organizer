@@ -2,13 +2,13 @@
 
 <img src="assets/ame-profile.png" alt="Ame mascot" align="right" width="112">
 
-**v0.4.0 · Local Arch Linux build**
+**v1.0.0 · Arch Linux package and x86-64 AppImage**
 
-Find recent downloads, organize files, compare folder sizes, make browsable backups and inspect systemd services. The GTK 4 app and the `ame` command use the same local file operations. No daemon, account, network connection or administrator access is needed at runtime.
+Find a download, organize or rename files, compare folder sizes and make browsable backups. You can also find duplicates, review services, save notes and jump back into a project. The GTK 4 app and the `ame` command use the same local file operations. No daemon, account, network connection or administrator access is needed at runtime.
 
 ## Run from the checkout
 
-The organizer and CLI use Python 3.11 or newer and the standard library. The desktop app also needs PyGObject, GTK 4 and libadwaita. Use the current Arch packages for these libraries.
+The organizer and CLI use Python 3.11 or newer and the standard library. The desktop app also needs PyGObject, GTK 4.10 or newer and libadwaita 1.7 or newer. Use the current Arch packages for these libraries.
 
 ```bash
 cd ame-organizer
@@ -29,25 +29,47 @@ sudo pacman -S --needed base-devel python python-gobject gtk4 libadwaita \
   desktop-file-utils appstream
 ```
 
-From the repository root, create a local source archive with GNU tar. This includes edits in the working tree. The archive preserves the icon link to the existing mascot.
+From the repository root, build the package as your regular user. The builder uses a fresh archive from the source tree and writes the package, recipe and matching SHA-256 checksum under `dist/arch/`. It leaves previous build directories alone.
 
 ```bash
-tar --exclude=__pycache__ --exclude='*.egg-info' \
-  --transform='flags=r;s,^,ame-toolkit-0.4.0/,' \
-  -czf packaging/arch/ame-toolkit-0.4.0.tar.gz \
-  README.md pyproject.toml organizer.py src tests data assets/ame-profile.png
-cd packaging/arch
-makepkg --cleanbuild --force
-sudo pacman -U ./ame-toolkit-0.4.0-1-any.pkg.tar.zst
+python3 packaging/release.py --arch
+sudo pacman -U ./dist/arch/ame-toolkit-1.0.0-1-any.pkg.tar.zst
 ```
 
-Run `makepkg` as your regular user. The check phase runs unit tests and validates the desktop and AppStream files. Only use this recipe with your own trusted checkout. It skips the checksum for the locally generated source archive.
+The package check phase runs the standard test suite and validates the desktop entry and AppStream metadata. The wheel and the original checkout script both support the display-free CLI.
+
+## Portable AppImage
+
+Use the AppImage on a recent x86-64 Linux desktop with a compatible glibc. It bundles Python, GTK, libadwaita, PyGObject and the Adwaita icons. The desktop session, graphics stack, systemd and Git come from the host. The same local history and preferences are shared with the native installation.
+
+```bash
+chmod +x dist/Ame-Toolkit-1.0.0-x86_64.AppImage
+./dist/Ame-Toolkit-1.0.0-x86_64.AppImage
+./dist/Ame-Toolkit-1.0.0-x86_64.AppImage --version
+```
+
+If FUSE is unavailable, add `--appimage-extract-and-run` before any Ame arguments. To uninstall, delete the AppImage. Personal files and app data remain.
+
+To build the image locally, use the Arch dependencies above, `adwaita-icon-theme` and verified copies of the upstream [appimagetool AppImage](https://github.com/AppImage/appimagetool/releases/tag/continuous) and [Type 2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/continuous) for x86-64. Point the environment variables at those files. The tool must be executable.
+
+```bash
+export APPIMAGETOOL="$HOME/Downloads/appimagetool-x86_64.AppImage"
+export APPIMAGE_RUNTIME="$HOME/Downloads/runtime-x86_64"
+chmod +x "$APPIMAGETOOL"
+python3 packaging/release.py --arch --appimage
+(cd dist && sha256sum --check SHA256SUMS)
+```
+
+The image inherits the build machine's minimum libc requirements. Build on a compatible Arch system for your target. A local checksum helps detect file changes and does not authenticate a third-party download.
+
+## Desktop controls
 
 Open **Ame Toolkit** from the app launcher or run `ame`. Home shows storage and the most recent cleanup when there is history. Use **Ctrl+1** through **Ctrl+9** to switch pages in sidebar order. **Ctrl+D** opens Duplicates, **Ctrl+R** opens Batch Rename and **Ctrl+,** opens Settings. On a narrow window, use the sidebar button or **F9**. **Esc** cancels a running job between files. **Ctrl+Q** closes the window.
 
 ## Use the command line
 
 ```bash
+ame --version
 ame organize ~/Downloads             # Preview
 ame organize ~/Downloads --select    # Ask about each file before moving any
 ame organize ~/Downloads --apply     # Move all matches now
@@ -145,4 +167,4 @@ Removal leaves your files, backups, cleanup history, preferences and the origina
 
 From the repository root, run `python3 -m unittest discover -v`. Tests use temporary homes. The desktop tests are opt-in. Run `AME_TEST_GUI=1 dbus-run-session -- python3 -m unittest tests.test_gui -v` on a disposable graphical display.
 
-This build is for local testing. Before public distribution, confirm the project license and mascot rights with the owner, check the package and command names, and replace the local source and checksum placeholder with a published versioned archive and a verified SHA-256 digest. Regenerate metadata with `makepkg --printsrcinfo > .SRCINFO` in `packaging/arch`. Publishing requires separate authorization.
+Builds stay local. Before public distribution, confirm the project license and mascot rights with the owner, review redistribution terms for bundled libraries, check package and command availability and use a published versioned archive with a verified SHA-256 digest. Run `python3 packaging/release.py --refresh-recipe` to update the local PKGBUILD checksum and regenerate `.SRCINFO` after source changes. Publishing requires separate authorization.
