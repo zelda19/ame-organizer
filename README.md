@@ -1,5 +1,12 @@
 # Ame Toolkit
 
+[![Version](https://img.shields.io/badge/version-1.0.0-blue)](GUIDE.md)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![GTK 4](https://img.shields.io/badge/GTK-4.10%2B-4A86CF?logo=gtk&logoColor=white)](GUIDE.md)
+[![Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](GUIDE.md)
+[![AppImage](https://img.shields.io/badge/format-AppImage-555555)](GUIDE.md#portable-appimage)
+[![Arch Linux](https://img.shields.io/badge/package-Arch%20Linux-1793D1?logo=archlinux&logoColor=white)](GUIDE.md#install-locally-on-arch)
+
 Ame Toolkit is a Linux desktop app that helps you find files, tidy up folders, and make backups. It works offline without an account.
 
 ![Ame Toolkit Home screen showing file tools, available storage, and recent file activity](assets/demo.png)
