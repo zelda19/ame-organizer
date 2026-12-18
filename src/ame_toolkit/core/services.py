@@ -1,5 +1,3 @@
-"""Read a snapshot of systemd service units without invoking a shell or a pager."""
-
 from dataclasses import dataclass
 import json
 import subprocess
@@ -28,7 +26,6 @@ def services(user: bool = False, job: Job | None = None) -> tuple[Service, ...]:
     job = job or Job()
     job.check()
     scope = "user" if user else "system"
-    # Keep all search terms and state filters out of the command line.
     command = ["systemctl", f"--{scope}", "list-units", "--type=service", "--all",
                "--no-pager", "--no-ask-password", "--output=json"]
     try:

@@ -1,5 +1,3 @@
-"""Plan literal, same-folder filename changes and reuse verified move recovery."""
-
 from collections import Counter
 from dataclasses import dataclass
 import os

@@ -1,5 +1,3 @@
-"""Application shell. GTK objects stay on the main loop."""
-
 from threading import Thread
 from time import monotonic
 
@@ -11,7 +9,7 @@ from gi.repository import Adw, Gio, GLib, GObject, Gtk
 
 from . import settings
 from .core.jobs import Cancelled, Job
-from .widgets import button, inset, label, vertical
+from .widgets import button, inset, label
 
 APP_ID = "io.github.zelda19.AmeToolkit"
 

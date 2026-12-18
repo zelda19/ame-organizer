@@ -1,5 +1,3 @@
-"""Local preferences. Approval is always specific to a single preview."""
-
 from dataclasses import dataclass
 import json
 import os

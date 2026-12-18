@@ -1,5 +1,3 @@
-"""Create browsable copies. Only a fully verified tree loses its incomplete suffix."""
-
 from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass, field
@@ -22,7 +20,6 @@ class Entry:
     size: int
     mtime: int
     ctime: int
-    # Reading a directory or file can legitimately update its access time.
     atime: int = field(compare=False)
 
     @classmethod
@@ -56,6 +53,7 @@ class BackupResult:
 
 
 _DIR = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+_RENAME_NOREPLACE = 1
 
 
 @contextmanager
@@ -69,7 +67,6 @@ def open_root(path: Path):
 
 @contextmanager
 def directory(root: int, relative: Path):
-    """Open a descendant one component at a time, refusing substituted links."""
     fd = os.dup(root)
     try:
         for part in relative.parts:
@@ -156,12 +153,10 @@ def copy_file(src: int, dst: int, item: Entry):
 
 
 def publish(parent: int, plan: BackupPlan):
-    # os.rename() on Linux may replace an empty directory. RENAME_NOREPLACE
-    # makes the existence check and final rename one atomic filesystem operation.
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
-    if rename(parent, os.fsencode(plan.incomplete.name), parent, os.fsencode(plan.target.name), 1):
+    if rename(parent, os.fsencode(plan.incomplete.name), parent, os.fsencode(plan.target.name), _RENAME_NOREPLACE):
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err), plan.target)
 
@@ -184,7 +179,6 @@ def copy_tree(plan: BackupPlan, source: int, target: int, job: Job, result: Back
                 copy_file(src, dst, item)
             result.copied += 1
     recheck()
-    # Apply directory timestamps and read-only permissions after creating children.
     for item in reversed(plan.entries):
         job.check()
         if stat.S_ISDIR(item.mode):

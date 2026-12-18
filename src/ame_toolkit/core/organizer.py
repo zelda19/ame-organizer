@@ -1,5 +1,3 @@
-"""Preview, execute and recover hard-link moves using the original history format."""
-
 from contextlib import closing
 from dataclasses import dataclass
 import hashlib
@@ -62,7 +60,6 @@ def metadata(info: os.stat_result):
 
 
 def plan_moves(folder: Path, job: Job | None = None) -> tuple[Move, ...]:
-    """Reserve unique destinations against both existing and planned files."""
     job = job or Job()
     folder = folder.expanduser().resolve()
     if not folder.is_dir():
@@ -174,7 +171,6 @@ def _move_files(moves, batch, job, completed):
         for move in moves:
             source, destination = move.source, move.destination
             job.step(len(completed), len(moves), source)
-            # Making and removing a hard link changes ctime for sibling names too.
             expected = linked.get(move.metadata, move.metadata)
             check_move(move, expected)
             signature = file_signature(source)
@@ -186,7 +182,6 @@ def _move_files(moves, batch, job, completed):
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (batch, str(source), str(destination), *signature),
             ).lastrowid
-            # Save intent before changing files, so interrupted moves are recoverable.
             history.commit()
             try:
                 os.link(source, destination, follow_symlinks=False)

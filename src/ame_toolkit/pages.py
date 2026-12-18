@@ -1,5 +1,3 @@
-"""Home, file inspection and preferences."""
-
 from dataclasses import replace
 from pathlib import Path
 

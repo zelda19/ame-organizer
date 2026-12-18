@@ -1,5 +1,3 @@
-"""Cooperative cancellation and single-writer access for both entry points."""
-
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -30,8 +28,6 @@ class Job:
 
 @contextmanager
 def writer():
-    # Use an advisory lock on the home directory so even separate CLI and GUI
-    # processes agree, without creating a lock file inside a possible source.
     fd = os.open(Path.home(), os.O_DIRECTORY | os.O_RDONLY)
     try:
         try:

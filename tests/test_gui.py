@@ -1,19 +1,15 @@
-"""Opt-in GTK checks. Use a disposable display and a private D-Bus session."""
-
 import os
 import shutil
 import subprocess
-import tempfile
 import time
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
-from . import support  # Make the checkout importable during discovery.
+from .support import TemporaryHome
 
 
 @unittest.skipUnless(os.getenv("AME_TEST_GUI") == "1", "requires a disposable GTK display")
-class WindowTests(unittest.TestCase):
+class WindowTests(TemporaryHome):
     @classmethod
     def setUpClass(cls):
         from ame_toolkit.gui import Application
@@ -22,15 +18,9 @@ class WindowTests(unittest.TestCase):
 
     def setUp(self):
         from gi.repository import GLib
+        super().setUp()
         self.context = GLib.MainContext.default()
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
-        self.enterContext(patch.dict(os.environ, {
-            "HOME": tmp.name, "XDG_CONFIG_HOME": str(self.home / "config"),
-            "XDG_DATA_HOME": str(self.home / "data"),
-        }))
-        for name in ("Downloads", "Pictures", "Documents", "Copies"):
+        for name in ("Pictures", "Documents", "Copies"):
             (self.home / name).mkdir()
         self.app.activate()
         self.window = self.app.get_active_window()
@@ -211,6 +201,30 @@ class WindowTests(unittest.TestCase):
         self.assertIn("copy", self.page_text(item))
         page.hidden.set_active(True)
         self.assertIsNone(page.results.get_first_child())
+
+    def test_selection_keeps_preview_order_across_pages(self):
+        from gi.repository import Adw, Gtk
+
+        for index in range(52):
+            (self.downloads / f"{index:02}.txt").touch()
+        self.window.navigate("Organizer")
+        self.wait(lambda: self.window.job is None)
+        page = self.window.pages["Organizer"]
+        self.click(page, "Select all")
+        self.click(page, "Show more (2 left)")
+        checks = list(self.widgets(page.results, Gtk.CheckButton))
+        self.assertEqual(len(checks), 52)
+        self.assertTrue(all(check.get_active() for check in checks))
+        self.click(page, "Clear")
+        self.assertFalse(any(check.get_active() for check in checks))
+        checks[-1].set_active(True)
+        checks[0].set_active(True)
+        self.click(page, "Move 2 selected…")
+        dialog = self.window.get_visible_dialog()
+        titles = [item.get_title() for item in self.widgets(dialog, Adw.ActionRow)]
+        self.assertEqual(titles, ["00.txt", "51.txt"])
+        self.respond("Move")
+        self.assertEqual(len(list(self.downloads.iterdir())), 50)
 
     def test_batch_rename_skips_conflicts_and_requires_approval(self):
         folder = self.home / "Downloads"
