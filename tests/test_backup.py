@@ -1,6 +1,7 @@
 from datetime import datetime
 import os
 import stat
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from .support import Sandbox
@@ -142,3 +143,50 @@ class BackupTests(Sandbox):
         self.assertIsNotNone(result.error)
         self.assertEqual(result.copied, 0)
         self.assertEqual(list(plan.target.iterdir()), [])
+
+    def test_destination_filesystem_change_rejected_at_preview_and_copy(self):
+        from ame_toolkit.core.backup import apply_backup, destination_id, plan_backup
+
+        identity = destination_id(self.dest)
+        plan = plan_backup(self.source, self.dest, expected_destination=identity)
+        changed = SimpleNamespace(f_fsid=identity[2] + 1)
+        with patch("os.fstatvfs", return_value=changed):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                plan_backup(self.source, self.dest, expected_destination=identity)
+            result = apply_backup(plan)
+        self.assertIn("changed", result.error)
+        self.assertIsNone(result.location)
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_insufficient_destination_space_stops_before_creating_folder(self):
+        from ame_toolkit.core.backup import plan_backup, apply_backup
+
+        with patch("shutil.disk_usage", return_value=(100, 95, 5)):
+            plan = plan_backup(self.source, self.dest)
+            self.assertFalse(plan.has_space)
+            self.assertEqual(plan.destination_available, 5)
+            self.assertEqual(plan.destination_total, 100)
+            result = apply_backup(plan)
+        self.assertIn("Not enough available space", result.error)
+        self.assertEqual(result.copied, 0)
+        self.assertIsNone(result.location)
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_disconnected_destination_during_copy_stops_safely(self):
+        from ame_toolkit.core.backup import plan_backup, apply_backup
+        from ame_toolkit.core.jobs import Job
+
+        plan = plan_backup(self.source, self.dest)
+        moved = self.home / "Detached"
+
+        def detach(n, total, _path):
+            if total and n == 1:
+                self.dest.rename(moved)
+                self.dest.mkdir()
+
+        result = apply_backup(plan, Job(detach))
+        self.assertIn("disconnected", result.error)
+        self.assertEqual(result.copied, 1)
+        self.assertEqual(list(self.dest.iterdir()), [])
+        self.assertTrue((moved / plan.incomplete.name).is_dir())
+        self.assertFalse((moved / plan.target.name).exists())

@@ -22,6 +22,12 @@
   <provides><binary>ame</binary></provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.1" date="2026-12-20" type="stable">
+      <description><p>Redesigned Home with a folder preview, grouped navigation, compact drive meters and clearer file destinations. Storage now separates connected drives from folder analysis.</p></description>
+    </release>
+    <release version="1.1.0" date="2026-12-20" type="stable">
+      <description><p>Live storage monitoring with internal and external drive sections, external-drive backup checks and the ame drives CLI command.</p></description>
+    </release>
     <release version="1.0.0" date="2026-12-18" type="stable">
       <description><p>Build the native Arch package and portable AppImage from the same local source archive.</p></description>
     </release>

@@ -3,7 +3,7 @@ import sqlite3
 from gi.repository import Adw, Gtk
 
 from .core import workspace
-from .widgets import Page, actions, button, clear, folder_row, group, label, listing, row
+from .widgets import Page, button, clear, empty_state, folder_row, group, label, listing, row
 
 
 class Notes(Page):
@@ -12,8 +12,12 @@ class Notes(Page):
         self.items = ()
         self.search = Gtk.SearchEntry(placeholder_text="Search notes")
         self.search.connect("search-changed", lambda *_: self.display())
-        self.body.append(actions(button("_New note", self.edit, True), button("_Refresh", self.enter)))
-        self.body.append(self.search)
+        self.heading("Saved notes", action=button("_New note", self.edit, True))
+        bar = Gtk.Box(spacing=8)
+        self.search.set_hexpand(True)
+        bar.append(self.search)
+        bar.append(button("_Refresh", self.enter))
+        self.body.append(bar)
         self.body.append(self.results)
 
     def enter(self):
@@ -29,8 +33,12 @@ class Notes(Page):
         matches = tuple(item for item in self.items if term in item.body.casefold())
         if matches:
             self.results.append(listing(matches, self.note_row))
+        elif term:
+            self.results.append(empty_state("system-search-symbolic", "No matching notes",
+                                            "Try another phrase or clear the search."))
         else:
-            self.results.append(label("No matching notes." if term else "Create a note to keep it on this computer."))
+            self.results.append(empty_state("document-edit-symbolic", "No notes yet",
+                                            "Create a note to save it on this computer."))
 
     def note_row(self, note):
         lines = note.body.strip().splitlines()
@@ -97,9 +105,8 @@ class Notes(Page):
 class Projects(Page):
     def __init__(self, window):
         super().__init__(window)
+        self.heading("Project folders", "Open saved folders or check the local Git status of a trusted project.")
         self.body.append(group(folder_row(window, "Add project", self.add, placeholder="Choose a local folder")))
-        self.body.append(label("Open a folder or inspect a trusted Git checkout. Status uses local data only.",
-                               "dim-label"))
         self.body.append(self.results)
 
     def enter(self):
@@ -121,7 +128,8 @@ class Projects(Page):
     def display(self, paths):
         clear(self.results)
         if not paths:
-            self.results.append(label("Your saved projects will appear here."))
+            self.results.append(empty_state("folder-projects-symbolic", "No projects yet",
+                                            "Your saved projects will appear here."))
             return
         self.results.append(listing(paths, self.project_row))
 

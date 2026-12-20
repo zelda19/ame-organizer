@@ -1,0 +1,231 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-20T20:32:00+08:00",
+  "title": "Design System: Ame Toolkit",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "Desktop Accent Blue",
+        "canonical": "var(--accent-bg-color)",
+        "tonalRamp": ["#0f2642", "#173c68", "#20528f", "#2a69b6", "#3584e4", "#62a0ea", "#99c1f1", "#dcebfb"]
+      },
+      "accent-action": {
+        "role": "primary",
+        "displayName": "Action Deep Blue",
+        "canonical": "color-mix(in srgb, var(--accent-bg-color) 80%, black)",
+        "tonalRamp": ["#0b1e35", "#133154", "#1b4575", "#235796", "#2a69b6", "#5489c8", "#8cb2de", "#d4e4f6"]
+      },
+      "warning": {
+        "role": "secondary",
+        "displayName": "Low-Space Amber",
+        "canonical": "var(--warning-color)",
+        "tonalRamp": ["#3b2a03", "#5e4305", "#855f07", "#b58109", "#e5a50a", "#f0be3d", "#f7d782", "#fdf0cd"]
+      },
+      "critical": {
+        "role": "secondary",
+        "displayName": "Critical-Space Red",
+        "canonical": "var(--error-color)",
+        "tonalRamp": ["#3d070a", "#660c11", "#911218", "#ba171e", "#e01b24", "#ed5259", "#f59297", "#fcd7d9"]
+      },
+      "success": {
+        "role": "secondary",
+        "displayName": "Active Service Green",
+        "canonical": "var(--success-color)",
+        "tonalRamp": ["#0b3321", "#125235", "#1a754c", "#239c65", "#2ec27e", "#5cd49c", "#95e5bf", "#d7f6e7"]
+      },
+      "folder-amber": {
+        "role": "secondary",
+        "displayName": "Illustrated Folder Amber",
+        "canonical": "#ffb548",
+        "tonalRamp": ["#402a0a", "#664310", "#916017", "#c48421", "#ffb548", "#ffc975", "#ffdfa6", "#fff2d9"]
+      },
+      "backup-teal": {
+        "role": "secondary",
+        "displayName": "Illustrated Backup Teal",
+        "canonical": "#57bba3",
+        "tonalRamp": ["#112e27", "#1c4a40", "#296b5c", "#3a917e", "#57bba3", "#80ceb9", "#afe2d4", "#dff5ef"]
+      },
+      "canvas-light": {
+        "role": "neutral",
+        "displayName": "Window Canvas (Light)",
+        "canonical": "var(--window-bg-color)",
+        "tonalRamp": ["#242428", "#3d3d42", "#5c5c63", "#82828a", "#a8a8b0", "#cfcfd6", "#ededf0", "#fafafb"]
+      },
+      "canvas-dark": {
+        "role": "neutral",
+        "displayName": "Window Canvas (Dark)",
+        "canonical": "var(--window-bg-color)",
+        "tonalRamp": ["#161619", "#222226", "#303036", "#45454d", "#63636e", "#8c8c96", "#bdbdc4", "#ebebee"]
+      },
+      "sidebar-tint-light": {
+        "role": "neutral",
+        "displayName": "Tinted Sidebar (Light)",
+        "canonical": "color-mix(in srgb, var(--sidebar-bg-color) 95%, var(--accent-bg-color))",
+        "tonalRamp": ["#1e2229", "#343b47", "#515a6b", "#758094", "#9da7b8", "#c5ccd8", "#e0e5ee", "#eff2f7"]
+      },
+      "sidebar-tint-dark": {
+        "role": "neutral",
+        "displayName": "Tinted Sidebar (Dark)",
+        "canonical": "color-mix(in srgb, var(--sidebar-bg-color) 95%, var(--accent-bg-color))",
+        "tonalRamp": ["#191b20", "#2b2e35", "#3d414b", "#565b68", "#767c8a", "#9ea3b0", "#c9cdd6", "#eceef2"]
+      },
+      "overview-tint-light": {
+        "role": "neutral",
+        "displayName": "Overview Task Surface (Light)",
+        "canonical": "color-mix(in srgb, var(--card-bg-color) 85%, var(--accent-bg-color))",
+        "tonalRamp": ["#19293b", "#2a4361", "#40638c", "#6086b3", "#8aaad1", "#b5cde8", "#d2e2f4", "#e2edf9"]
+      },
+      "overview-tint-dark": {
+        "role": "neutral",
+        "displayName": "Overview Task Surface (Dark)",
+        "canonical": "color-mix(in srgb, var(--card-bg-color) 85%, var(--accent-bg-color))",
+        "tonalRamp": ["#1b232e", "#273342", "#334154", "#465870", "#617691", "#8599b3", "#b4c3d6", "#e1e8f0"]
+      },
+      "card-light": {
+        "role": "neutral",
+        "displayName": "Card Surface (Light)",
+        "canonical": "var(--card-bg-color)",
+        "tonalRamp": ["#262629", "#424247", "#636369", "#87878f", "#adadb5", "#d1d1d6", "#ededf0", "#ffffff"]
+      },
+      "card-dark": {
+        "role": "neutral",
+        "displayName": "Card Surface (Dark)",
+        "canonical": "var(--card-bg-color)",
+        "tonalRamp": ["#1c1c1f", "#303034", "#44444a", "#5e5e66", "#7d7d87", "#a3a3ad", "#ccccd4", "#f0f0f3"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display (title-1)", "purpose": "Home primary task heading." },
+      "headline": { "displayName": "Headline (title-2)", "purpose": "Header bar page title." },
+      "title": { "displayName": "Title (title-3)", "purpose": "Sidebar app title, page summaries, section headings, full drive titles, and empty states." },
+      "heading": { "displayName": "Heading", "purpose": "Shortcut titles, compact drive titles, and subsection headers." },
+      "body": { "displayName": "Body", "purpose": "Action rows, filenames, paths, and dialog copy." },
+      "caption": { "displayName": "Caption & Capacity", "purpose": "Metadata, mount paths, navigation sections, and tabular storage readings." }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "ease-out-ui",
+        "value": "cubic-bezier(0.23, 1, 0.32, 1)",
+        "purpose": "Shared strong ease-out curve for press, hover, selection, and warning-color transitions."
+      },
+      {
+        "name": "page-crossfade",
+        "value": "140ms Gtk.Stack CROSSFADE (pointer only; NONE for keyboard shortcuts)",
+        "purpose": "Brief native page and Storage sub-view transition without adding latency to keyboard shortcuts."
+      },
+      {
+        "name": "activity-bar-reveal",
+        "value": "Adw.ToolbarView reveal-bottom-bars",
+        "purpose": "Symmetric native slide-up entrance and slide-down exit for background job progress."
+      },
+      {
+        "name": "control-feedback",
+        "value": "110-150ms transform/color transitions (transform disabled under prefers-reduced-motion: reduce)",
+        "purpose": "Tactile press scale (0.98/0.985), shortcut chevron nudge (+3px), and batch row selection tint."
+      }
+    ],
+    "breakpoints": [
+      { "name": "content-max", "value": "800px" },
+      { "name": "sidebar-collapse", "value": "790sp" },
+      { "name": "content-tighten", "value": "630px" },
+      { "name": "home-compact", "value": "560sp" },
+      { "name": "window-min", "value": "300px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Suggested-action CTA darkened 20% toward black for ≥4.5:1 white-label contrast in light and dark schemes.",
+      "html": "<button class=\"ds-btn-primary\">Preview moves</button>",
+      "css": ".ds-btn-primary { background: #2a69b6; color: #ffffff; border: none; border-radius: 9px; padding: 8px 18px; font: 700 14px/1.4 system-ui, sans-serif; cursor: pointer; transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1), transform 110ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-btn-primary:hover { background: #3075c9; } .ds-btn-primary:active { transform: scale(0.98); } .ds-btn-primary:focus-visible { outline: 2px solid #3584e4; outline-offset: 2px; } @media (prefers-reduced-motion: reduce) { .ds-btn-primary:active { transform: none; } }"
+    },
+    {
+      "name": "Sidebar Navigation Item",
+      "kind": "nav",
+      "refersTo": "nav-item-selected",
+      "description": "Grouped navigation rail row with subtle accent wash and blended bold accent label when selected.",
+      "html": "<nav class=\"ds-sidebar\"><div class=\"ds-nav-section\">File tools</div><a class=\"ds-nav-item ds-selected\" href=\"#\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M8 2v8m0 0-3-3m3 3 3-3M3 13h10\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg><span>Organizer</span></a></nav>",
+      "css": ".ds-sidebar { background: #eff2f7; padding: 10px; border-radius: 12px; width: 220px; font-family: system-ui, sans-serif; } .ds-nav-section { margin: 8px 12px 6px; font-size: 12px; font-weight: 700; opacity: 0.72; color: #242428; } .ds-nav-item { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 9px; color: #242428; text-decoration: none; font-size: 14px; } .ds-nav-item.ds-selected { background: rgba(53, 132, 228, 0.17); color: #235796; font-weight: 700; } .ds-nav-item.ds-selected:hover { background: rgba(53, 132, 228, 0.24); } .ds-nav-item:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }"
+    },
+    {
+      "name": "Home Task Overview Card",
+      "kind": "card",
+      "refersTo": "home-overview-card",
+      "description": "Accent-tinted Home lead panel pairing the Downloads organizer CTA with the illustrated folder.",
+      "html": "<section class=\"ds-overview\"><div class=\"ds-overview-copy\"><h2 class=\"ds-overview-title\">Organize files</h2><p class=\"ds-overview-desc\">Sort files from Downloads by type.</p><button class=\"ds-overview-cta\">Preview moves</button></div><svg class=\"ds-overview-art\" width=\"110\" height=\"72\" viewBox=\"0 0 220 144\" aria-hidden=\"true\"><path d=\"M39 125 29 83q-1-6 6-6h75q5 0 9-4l5-5q3-3 8-3h54q7 0 6 7l-10 53q-1 7-9 7H48q-7 0-9-7\" fill=\"#ffb548\" stroke=\"#915420\" stroke-width=\"3\"/><rect x=\"89\" y=\"94\" width=\"43\" height=\"18\" rx=\"4\" fill=\"#fff7e3\" stroke=\"#db8e31\" stroke-width=\"2.5\"/></svg></section>",
+      "css": ".ds-overview { display: flex; align-items: center; justify-content: space-between; gap: 16px; background: #e2edf9; border-radius: 18px; padding: 18px 24px; font-family: system-ui, sans-serif; color: #1e1e22; } .ds-overview-title { margin: 0 0 6px; font-size: 28px; font-weight: 700; line-height: 1.2; } .ds-overview-desc { margin: 0 0 14px; font-size: 14px; opacity: 0.74; } .ds-overview-cta { background: #2a69b6; color: #fff; border: none; border-radius: 9px; padding: 8px 18px; font: 700 14px/1.4 system-ui, sans-serif; cursor: pointer; } .ds-overview-cta:hover { filter: brightness(1.08); } .ds-overview-cta:focus-visible { outline: 2px solid #2a69b6; outline-offset: 2px; }"
+    },
+    {
+      "name": "Home Shortcut Card",
+      "kind": "card",
+      "refersTo": "home-shortcut-card",
+      "description": "Paired Home action card with authored SVG artwork, bold title, muted detail, and trailing chevron.",
+      "html": "<button class=\"ds-shortcut\"><svg width=\"40\" height=\"40\" viewBox=\"0 0 48 48\" aria-hidden=\"true\"><rect x=\"6\" y=\"14\" width=\"36\" height=\"29\" rx=\"4\" fill=\"#57bba3\" stroke=\"#246c63\" stroke-width=\"1.6\"/><rect x=\"3\" y=\"6\" width=\"42\" height=\"13\" rx=\"3\" fill=\"#8ee4cd\" stroke=\"#246c63\" stroke-width=\"1.6\"/></svg><span class=\"ds-shortcut-text\"><strong>Back up a folder</strong><span>Create a dated copy</span></span><svg class=\"ds-shortcut-arrow\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" opacity=\"0.55\"><path d=\"M6 3l5 5-5 5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></button>",
+      "css": ".ds-shortcut { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; background: #ffffff; border: 1px solid rgba(0,0,0,0.1); border-radius: 14px; padding: 14px 16px; font-family: system-ui, sans-serif; color: #1e1e22; cursor: pointer; transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1), transform 120ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-shortcut:hover { background: #f5f6f8; } .ds-shortcut:active { transform: scale(0.985); } .ds-shortcut .ds-shortcut-arrow { transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1); } .ds-shortcut:hover .ds-shortcut-arrow { transform: translateX(3px); } .ds-shortcut:focus-visible { outline: 2px solid #3584e4; outline-offset: 2px; } .ds-shortcut-text { flex: 1; display: flex; flex-direction: column; gap: 3px; } .ds-shortcut-text strong { font-size: 15px; font-weight: 700; } .ds-shortcut-text span { font-size: 12px; opacity: 0.74; } @media (prefers-reduced-motion: reduce) { .ds-shortcut:active, .ds-shortcut:hover .ds-shortcut-arrow { transform: none; } }"
+    },
+    {
+      "name": "Drive Capacity Row",
+      "kind": "custom",
+      "refersTo": "drive-row",
+      "description": "Compact boxed-list storage row with aligned tabular capacity figures and semantic usage meter.",
+      "html": "<div class=\"ds-drive-row\"><div class=\"ds-drive-head\"><strong>Home</strong><span class=\"ds-capacity\">146.0 GiB free of 400.0 GiB</span></div><div class=\"ds-meter\"><div class=\"ds-meter-fill\" style=\"width:64%\"></div></div><div class=\"ds-drive-foot\"><span>Internal SSD · ext4 · /home</span><span class=\"ds-capacity\">64% used</span></div></div>",
+      "css": ".ds-drive-row { background: #ffffff; border: 1px solid rgba(0,0,0,0.1); border-radius: 14px; padding: 14px; font-family: system-ui, sans-serif; color: #1e1e22; display: flex; flex-direction: column; gap: 6px; } .ds-drive-head, .ds-drive-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; } .ds-drive-head strong { font-size: 15px; font-weight: 700; } .ds-drive-foot { font-size: 12px; opacity: 0.74; } .ds-capacity { font-size: 12px; font-variant-numeric: tabular-nums; } .ds-meter { height: 7px; border-radius: 5px; background: rgba(0,0,0,0.12); overflow: hidden; } .ds-meter-fill { height: 100%; border-radius: 5px; background: #3584e4; }"
+    },
+    {
+      "name": "Selectable File Preview Row",
+      "kind": "custom",
+      "refersTo": "file-row-chosen",
+      "description": "Batch-selection row displaying checkbox, accent MIME icon, filename, and explicit destination path.",
+      "html": "<label class=\"ds-file-row ds-chosen\"><input type=\"checkbox\" checked/><svg width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"#3584e4\" stroke-width=\"1.6\"><path d=\"M5 2h7l4 4v12H5z\" stroke-linejoin=\"round\"/></svg><span class=\"ds-file-meta\"><strong>Draft report.pdf</strong><span>→ ~/Documents/Draft report.pdf</span></span></label>",
+      "css": ".ds-file-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 1px solid rgba(0,0,0,0.1); border-radius: 12px; font-family: system-ui, sans-serif; color: #1e1e22; cursor: pointer; } .ds-file-row.ds-chosen { background: rgba(53, 132, 228, 0.10); } .ds-file-row:hover { background: rgba(53, 132, 228, 0.14); } .ds-file-row:focus-within { outline: 2px solid #3584e4; outline-offset: -2px; } .ds-file-meta { display: flex; flex-direction: column; gap: 2px; } .ds-file-meta strong { font-size: 14px; font-weight: 600; } .ds-file-meta span { font-size: 12px; opacity: 0.75; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Desktop File Index",
+    "overview": "Ame Toolkit is an offline GTK 4 and libadwaita desktop workspace that puts the active file task ahead of a directory of utilities. Home leads with the current Downloads cleanup preview and its mascot-in-folder illustration, pairs storage inspection and backup right beneath it, and grounds both with live, aligned drive capacity readings. Every destructive or mutating workflow—organizing, renaming, backing up, and undoing—exposes exact source and destination paths before confirmation.\n\nThe visual system stays deliberately native and calm so file paths, warning states, and storage numbers scan without effort in both daylight and late-night desktop schemes. Personality lives in restrained details: a subtle accent tint in the sidebar and Home task surface, four authored local SVG illustrations, and the Ame mascot peeking out of the folder.",
+    "keyCharacteristics": [
+      "Native GTK 4 and libadwaita controls that follow the user's System, Light, or Dark desktop scheme.",
+      "Task-led Home composition with grouped navigation, illustrated primary actions, and aligned storage meters.",
+      "Visible source and destination paths, explicit confirmation dialogs, cancellable scans, and undo access before and after changes.",
+      "Responsive collapse and reflow down to a narrow 300×340 px window without clipping or horizontal scrolling."
+    ],
+    "rules": [
+      {
+        "name": "The Desktop Scheme Rule",
+        "body": "Never hard-code neutral surface or text colors; express custom tints exclusively via color-mix() over libadwaita semantic variables so light, dark, and accent-customized desktops stay coherent.",
+        "section": "colors"
+      },
+      {
+        "name": "The Contrast Floor Rule",
+        "body": "Keep body text, button labels, and muted helper copy (.hint at 0.74, .nav-section at 0.72, .boxed-list .subtitle at 0.75) at ≥4.5:1 contrast, and restore full 1.0 opacity plus a 2px selection outline under @media (prefers-contrast: more).",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Capacity Rule",
+        "body": "Every storage size and percentage column uses tabular numerals (.capacity) so multi-drive free-space readings align cleanly down the right edge.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-By-Default Rule",
+        "body": "Do not add decorative drop shadows or glowing borders; convey separation with libadwaita surface steps and 1px structural dividers.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do keep every control native to GTK 4 and libadwaita so light, dark, high-contrast, and reduced-motion desktop preferences work automatically.",
+      "Do show exact source and destination paths before confirming any move, rename, backup, or undo.",
+      "Do align storage figures with .capacity tabular numerals and surface amber (<15%) and red (<5%) warnings consistently across Home and Storage.",
+      "Do wrap action bars and headers in Adw.WrapBox and keep all workflows keyboard-accessible and usable down to 300px width."
+    ],
+    "donts": [
+      "Don't hard-code light or dark neutral backgrounds, text colors, or custom web-styled shadows that break desktop theme adaptation.",
+      "Don't hide confirmation dialogs, cancellation controls, or undo access behind decorative layouts.",
+      "Don't add unrequested animations, eyebrow kickers, or nested cards around already-grouped boxed lists.",
+      "Don't omit the packaged mascot (io.github.zelda19.AmeToolkit.png) or local SVG art (src/ame_toolkit/art/*.svg) from wheel, Arch, or AppImage builds."
+    ]
+  }
+}

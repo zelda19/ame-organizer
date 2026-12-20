@@ -6,20 +6,21 @@ from .core.duplicates import duplicates
 from .core.inspect import format_count, format_size
 from .core.rename import RenameRule, apply_renames, plan_renames
 from .operations import BatchPage, BatchSelection
-from .widgets import Page, actions, button, clear, folder_row, group, label, listing, row
+from .widgets import Page, actions, button, clear, empty_state, folder_row, group, label, listing, row
 
 
 class Duplicates(Page):
     def __init__(self, window):
         super().__init__(window)
         self.folder = Path.home() / "Downloads"
+        self.heading("Find identical files", "Compare file contents across this folder and its subfolders. "
+                     "No files are removed.")
         self.location = folder_row(window, "Search in", self.choose, self.folder)
         self.hidden = Adw.SwitchRow(title="Include hidden files and folders")
         self.hidden.connect("notify::active", lambda *_: clear(self.results))
         self.body.append(group(self.location, self.hidden))
         self.body.append(actions(button("_Find duplicates", self.scan, True)))
-        self.body.append(label("Compare file contents in this folder and its subfolders. Empty files and "
-                               "symbolic links are skipped. No files are removed.", "dim-label"))
+        self.body.append(label("Empty files and symbolic links are skipped.", "hint"))
         self.body.append(self.results)
 
     def choose(self, path):
@@ -38,10 +39,11 @@ class Duplicates(Page):
         if report.groups:
             groups = format_count(len(report.groups), "group")
             self.results.append(label(f"{groups} · {format_size(report.extra_bytes)} in extra copies", "title-3"))
-            self.results.append(label("Select a file to open its containing folder.", "dim-label"))
+            self.results.append(label("Select a file to open its containing folder.", "hint"))
             self.results.append(listing(report.groups, self.duplicate_row))
         else:
-            self.results.append(label("No duplicate files found in the scanned files."))
+            self.results.append(empty_state("object-select-symbolic", "No duplicates found",
+                                            "All scanned files have different contents."))
         self.warnings(report.warnings)
 
     def duplicate_row(self, matches):
@@ -65,6 +67,8 @@ class Rename(BatchPage):
     def __init__(self, window):
         super().__init__(window)
         self.folder = Path.home() / "Downloads"
+        self.heading("Rename files", "Preview new names before applying changes.",
+                     action=button("_Undo last file batch…", self.undo))
         self.location = folder_row(window, "Rename files in", self.choose, self.folder)
         self.body.append(group(self.location))
         self.fields = [Adw.EntryRow(title=name) for name in
@@ -74,10 +78,9 @@ class Rename(BatchPage):
             field.connect("changed", lambda *_: clear(self.results))
         self.number.connect("notify::active", lambda *_: clear(self.results))
         self.body.append(group(*self.fields, self.number))
-        self.body.append(label("Names only, keeping the final extension. Find matches exact text. "
-                               "Hidden files, links and subfolders are skipped.", "dim-label"))
-        self.body.append(actions(button("_Preview names", self.scan, True),
-                                 button("_Undo last file batch…", self.undo)))
+        self.body.append(label("Find matches exact text. File extensions stay the same. "
+                               "Hidden files, links and subfolders are skipped.", "hint"))
+        self.body.append(actions(button("_Preview names", self.scan, True)))
         self.body.append(self.results)
 
     def choose(self, path):
@@ -105,7 +108,8 @@ class Rename(BatchPage):
             source, target = item.move.source.name, item.move.destination.name
             if item.conflict:
                 return row(source, f"→ {target}\n{item.conflict}", "dialog-warning-symbolic")
-            return selection.selectable_row(item, source, f"→ {target}", f"Rename {source} to {target}")
+            return selection.selectable_row(item, source, f"→ {target}", f"Rename {source} to {target}",
+                                            item.move.source)
 
         if safe:
             self.results.append(selection.controls("Select _all available"))

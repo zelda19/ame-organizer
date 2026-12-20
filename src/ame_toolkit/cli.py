@@ -128,16 +128,62 @@ def show_disk(args):
     return 0
 
 
+def show_drives(args):
+    from dataclasses import asdict
+    import json
+    from .core.inspect import format_size
+    from .core.storage import list_drives
+
+    drives = list_drives()
+    if args.json:
+        payload = []
+        for drive in drives:
+            entry = asdict(drive)
+            entry.pop("gio_id")
+            entry.pop("mount_id")
+            entry["mountpoint"] = str(drive.mountpoint) if drive.mountpoint is not None else None
+            entry["warning"] = drive.warning
+            payload.append(entry)
+        print(json.dumps(payload, indent=2))
+        return 0
+    if not drives:
+        print("No storage devices detected.")
+        return 0
+    print("NAME\tTYPE\tFS\tMOUNT\tUSED\tAVAILABLE\tTOTAL\tSTATUS")
+    for drive in drives:
+        status = drive.status
+        if drive.warning == "critical":
+            status = "critically low"
+        elif drive.warning == "low":
+            status = "low space"
+        print("\t".join((
+            drive.name,
+            drive.connection,
+            drive.filesystem or "-",
+            str(drive.mountpoint) if drive.mountpoint is not None else (drive.device or "-"),
+            format_size(drive.used) if drive.used is not None else "-",
+            format_size(drive.available) if drive.available is not None else "-",
+            format_size(drive.total) if drive.total is not None else "-",
+            status,
+        )))
+    return 0
+
+
 def backup(args):
     from .core.backup import apply_backup, plan_backup
-    from .core.inspect import format_count
+    from .core.inspect import format_count, format_size
 
     plan = plan_backup(args.source, args.destination)
     print(f"Source: {plan.source}\nTarget: {plan.target}")
     print(f"{format_count(plan.count)}, {format_count(plan.size, 'byte')}, "
           f"{format_count(len(plan.omissions), 'omission')}")
+    if plan.destination_available is not None and plan.destination_total is not None:
+        print(f"Destination: {format_size(plan.destination_available)} available "
+              f"of {format_size(plan.destination_total)}")
     for omission in plan.omissions:
         print(f"Skipped: {omission}")
+    if not plan.has_space:
+        print("Warning: not enough available space on destination.", file=sys.stderr)
     if not args.apply:
         print("Preview only. Nothing changed.")
         return 0
@@ -145,6 +191,9 @@ def backup(args):
     print(f"Copied: {format_count(result.copied)}.")
     if result.location:
         print(f"Backup: {result.location}")
+        if (result.error or result.cancelled) and result.location.name.endswith(".incomplete"):
+            print("Incomplete files were preserved. Check the destination drive before retrying.",
+                  file=sys.stderr)
     return report_write(result, "Cancelled.")
 
 
@@ -294,6 +343,9 @@ def main():
     disk = commands.add_parser("disk", help="Inspect filesystem capacity and folder sizes")
     disk.add_argument("folder", nargs="?", type=Path)
     disk.set_defaults(run=show_disk)
+    drives = commands.add_parser("drives", help="List connected storage devices")
+    drives.add_argument("--json", action="store_true", help="Print machine-readable JSON output")
+    drives.set_defaults(run=show_drives)
     copy = commands.add_parser("backup", help="Preview a dated folder copy")
     copy.add_argument("source", type=Path)
     copy.add_argument("destination", type=Path)

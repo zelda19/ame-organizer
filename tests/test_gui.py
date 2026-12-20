@@ -112,6 +112,45 @@ class WindowTests(TemporaryHome):
         target, = destination.iterdir()
         self.assertEqual((target / file.name).read_text(), "copy")
 
+    def test_replaced_destination_is_rejected_before_preview(self):
+        self.window.navigate("Backup")
+        page = self.window.pages["Backup"]
+        page.choose_source(self.downloads)
+        destination = self.home / "Copies"
+        page.choose_destination(destination)
+        destination.rename(self.home / "Detached")
+        destination.mkdir()
+        self.click(page, "Preview backup")
+        self.wait(lambda: self.window.job is None)
+        self.assertNotIn("Backup preview", self.page_text(page.results))
+        self.assertIn("changed", self.window.get_visible_dialog().get_body())
+        self.assertEqual(list(destination.iterdir()), [])
+
+    def test_backup_settings_pin_the_destination_at_selection(self):
+        from ame_toolkit.settings import load
+
+        destination = self.home / "Copies"
+        self.window.pages["Settings"].update(backup_destination=destination)
+        self.assertIsNotNone(load().backup_destination_id)
+        destination.rename(self.home / "Detached")
+        destination.mkdir()
+        self.window.navigate("Backup")
+        page = self.window.pages["Backup"]
+        page.choose_source(self.downloads)
+        self.click(page, "Preview backup")
+        self.wait(lambda: self.window.job is None)
+        self.assertIn("changed", self.window.get_visible_dialog().get_body())
+        self.assertEqual(list(destination.iterdir()), [])
+
+    def test_backup_error_before_creation_has_no_incomplete_folder_message(self):
+        from ame_toolkit.core.backup import BackupResult
+
+        page = self.window.pages["Backup"]
+        page.finished(BackupResult(error="Destination drive changed."))
+        text = self.page_text(page.results)
+        self.assertIn("Destination drive changed.", text)
+        self.assertNotIn("Incomplete files", text)
+
     def test_cancel_scan_from_window(self):
         for n in range(3000):
             (self.home / f"Downloads/{n}.txt").touch()
@@ -119,7 +158,8 @@ class WindowTests(TemporaryHome):
         self.assertIsNotNone(self.window.job)
         self.click(self.window.activity, "Cancel")
         self.wait(lambda: self.window.job is None)
-        self.assertFalse(self.window.activity.get_visible())
+        self.assertFalse(self.window.content_view.get_reveal_bottom_bars())
+        self.assertFalse(self.window.spinner.get_spinning())
         self.assertEqual(len(list((self.home / "Downloads").iterdir())), 3000)
 
     def page_text(self, widget):
@@ -303,3 +343,168 @@ class WindowTests(TemporaryHome):
         page.kind.set_selected(3)
         self.wait(lambda: self.window.job is None)
         self.assertIn("No activity", self.page_text(page.results))
+
+    def test_home_and_storage_show_drives_warnings_empty_state_and_actions(self):
+        from pathlib import Path
+        from gi.repository import Gtk
+        from ame_toolkit.core.storage import Drive
+
+        internal_only = (
+            Drive(
+                id="/", name="System", device="/dev/nvme0n1p2", parent="nvme0n1",
+                filesystem="ext4", mountpoint=Path("/"), connection="Internal SSD",
+                internal=True, removable=False, mounted=True, read_only=False,
+                encrypted=False, accessible=True, total=1000, used=900, available=100,
+                status="ready", error=None, can_open=True, can_mount=False,
+                can_unmount=False, can_eject=False,
+            ),
+            Drive(
+                id="/home", name="Home", device="/dev/nvme0n1p3", parent="nvme0n1",
+                filesystem="ext4", mountpoint=Path("/home"), connection="Internal SSD",
+                internal=True, removable=False, mounted=True, read_only=False,
+                encrypted=False, accessible=True, total=1000, used=970, available=30,
+                status="ready", error=None, can_open=True, can_mount=False,
+                can_unmount=False, can_eject=False,
+            ),
+        )
+        external = Drive(
+            id="usb-1", name="GamesAme", device="/dev/sda1", parent="sda",
+            filesystem="ext4", mountpoint=Path("/run/media/ame/GamesAme"),
+            connection="External SSD", internal=False, removable=True, mounted=True,
+            read_only=False, encrypted=False, accessible=True, total=2000, used=500,
+            available=1500, status="ready", error=None, can_open=True,
+            can_mount=False, can_unmount=True, can_eject=True,
+        )
+
+        home = self.window.pages["Home"]
+        home.set_drives(internal_only)
+        home_text = self.page_text(home.storage_box)
+        self.assertIn("System", home_text)
+        self.assertIn("Home", home_text)
+        self.assertIn("No external drives connected", home_text)
+        bars = list(self.widgets(home.storage_box, Gtk.ProgressBar))
+        self.assertTrue(bars[0].has_css_class("low"))
+        self.assertTrue(bars[1].has_css_class("critical"))
+
+        self.window.navigate("Storage")
+        storage = self.window.pages["Storage"]
+        storage.set_drives(internal_only)
+        text = self.page_text(storage.drives_box)
+        self.assertIn("Internal storage", text)
+        self.assertIn("External storage", text)
+        self.assertIn("No external drives connected", text)
+
+        storage.set_drives((*internal_only, external))
+        text = self.page_text(storage.drives_box)
+        self.assertIn("GamesAme", text)
+        self.assertIn("External SSD", text)
+        labels = [item.get_label() for item in self.widgets(storage.drives_box, Gtk.Button)]
+        for expected in ("Open", "Inspect", "Unmount", "Eject"):
+            self.assertIn(expected, labels)
+
+        self.window.set_default_size(360, 620)
+        self.wait(lambda: self.window.split.get_collapsed())
+        self.assertTrue(self.window.toggle.get_visible())
+
+    def test_backup_shows_capacity_blocks_low_space_and_opens_drive_picker(self):
+        from pathlib import Path
+        from gi.repository import Gtk
+        from ame_toolkit.core.storage import Drive
+
+        file = self.home / "Downloads/big.txt"
+        file.write_bytes(b"0123456789")
+        self.window.navigate("Backup")
+        page = self.window.pages["Backup"]
+        page.choose_source(file.parent)
+        page.choose_destination(self.home / "Copies")
+        with patch("shutil.disk_usage", return_value=(100, 95, 5)):
+            self.click(page, "Preview backup")
+            self.wait(lambda: self.window.job is None)
+        text = self.page_text(page.results)
+        self.assertIn("Destination capacity", text)
+        self.assertIn("Not enough available space", text)
+        create = next(b for b in self.widgets(page.results, Gtk.Button)
+                      if (b.get_label() or "").replace("_", "") == "Create backup…")
+        self.assertFalse(create.is_sensitive())
+
+        self.window.drives = (
+            Drive(
+                id="usb-1", name="BackupUSB", device="/dev/sda1", parent="sda",
+                filesystem="ext4", mountpoint=Path("/run/media/ame/BackupUSB"),
+                connection="USB Drive", internal=False, removable=True, mounted=True,
+                read_only=False, encrypted=False, accessible=True, total=1000, used=100,
+                available=900, status="ready", error=None, can_open=True,
+                can_mount=False, can_unmount=True, can_eject=True,
+            ),
+        )
+        self.click(page, "Choose from drives…")
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dialog = self.window.get_visible_dialog()
+        self.assertIn("BackupUSB", self.page_text(dialog))
+        self.activate_row(dialog, "BackupUSB")
+        self.wait(lambda: (self.window.get_visible_dialog() is not None
+                           and self.window.get_visible_dialog() is not dialog))
+        self.assertIn("unmounted", self.window.get_visible_dialog().get_body())
+
+    def test_home_preview_uses_current_folder_and_keeps_shortcuts(self):
+        folder = self.home / "Documents"
+        source = folder / "lake.jpg"
+        source.touch()
+        self.window.pages["Settings"].update(organizer_folder=folder)
+        self.window.navigate("Home")
+        self.wait(lambda: self.window.job is None)
+        home = self.window.pages["Home"]
+        self.assertIn("Documents", home.description.get_text())
+        self.click(home, "Preview moves")
+        self.wait(lambda: self.window.job is None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Organizer")
+        page = self.window.pages["Organizer"]
+        self.assertIn("~/Pictures/Photos/lake.jpg", self.page_text(page.results))
+        self.assertTrue(source.exists())
+        self.window.activate_action("win.page4", None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Storage")
+        self.window.rows["Settings"].activate()
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Settings")
+        self.assertIsNone(self.window.nav.get_selected_row())
+        self.window.rows["Backup"].activate()
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Backup")
+        self.assertIsNone(self.window.footer.get_selected_row())
+        self.assertTrue(self.window.toggle.get_active())
+        self.window.toggle_sidebar()
+        self.assertFalse(self.window.split.get_show_sidebar())
+
+    def test_storage_inspect_reveals_results_without_restarting_scan(self):
+        (self.downloads / "report.txt").write_text("test")
+        self.window.navigate("Storage")
+        page = self.window.pages["Storage"]
+        page.scan(self.downloads)
+        self.wait(lambda: self.window.job is None)
+        self.assertEqual(page.views.get_visible_child_name(), "analyzer")
+        self.assertIn("report.txt", self.page_text(page.results))
+        self.window.navigate("Backup")
+        self.window.navigate("Storage")
+        self.assertEqual(page.views.get_visible_child_name(), "drives")
+        self.assertIsNone(self.window.job)
+
+    def test_motion_transitions_and_css_parse_cleanly(self):
+        from pathlib import Path
+        from gi.repository import Gtk
+        import ame_toolkit
+
+        errors = []
+        provider = Gtk.CssProvider()
+        provider.connect("parsing-error", lambda _p, _s, err: errors.append(err.message))
+        provider.load_from_path(str(Path(ame_toolkit.__file__).with_name("style.css")))
+        self.assertEqual(errors, [])
+
+        self.assertEqual(self.window.stack.get_transition_type(), Gtk.StackTransitionType.CROSSFADE)
+        self.assertEqual(self.window.stack.get_transition_duration(), 140)
+        storage_views = self.window.pages["Storage"].views
+        self.assertEqual(storage_views.get_transition_type(), Gtk.StackTransitionType.CROSSFADE)
+        self.assertEqual(storage_views.get_transition_duration(), 140)
+
+        self.window.activate_action("win.page5", None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Backup")
+        self.assertFalse(self.window.stack.get_transition_running())
+        self.assertFalse(self.window.content_view.get_reveal_bottom_bars())
+        self.assertFalse(self.window.spinner.get_spinning())

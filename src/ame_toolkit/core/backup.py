@@ -11,6 +11,9 @@ from .activity import record_activity
 from .jobs import Cancelled, Job, writer
 
 
+DestinationId = tuple[int, int, int]
+
+
 @dataclass(frozen=True)
 class Entry:
     relative: Path
@@ -32,15 +35,21 @@ class Entry:
 class BackupPlan:
     source: Path
     target: Path
-    destination_id: tuple[int, int]
+    destination_id: DestinationId
     entries: tuple[Entry, ...]
     omissions: tuple[str, ...]
     count: int
     size: int
+    destination_available: int | None = None
+    destination_total: int | None = None
 
     @property
     def incomplete(self) -> Path:
         return self.target.with_name(self.target.name + ".incomplete")
+
+    @property
+    def has_space(self) -> bool:
+        return self.destination_available is None or self.destination_available >= self.size
 
 
 @dataclass
@@ -57,8 +66,8 @@ _RENAME_NOREPLACE = 1
 
 
 @contextmanager
-def open_root(path: Path):
-    fd = os.open(path, _DIR)
+def open_root(path: Path, flags: int = _DIR):
+    fd = os.open(path, flags)
     try:
         yield fd
     finally:
@@ -95,12 +104,28 @@ def inventory(root: int, source: Path, job: Job) -> tuple[Entry, ...]:
     return tuple(sorted(entries, key=lambda item: item.relative))
 
 
-def destination_id(info: os.stat_result):
-    return info.st_dev, info.st_ino
+def destination_id(folder: Path | int) -> DestinationId:
+    if isinstance(folder, Path):
+        with open_root(folder, os.O_PATH | os.O_DIRECTORY) as fd:
+            return destination_id(fd)
+    info = os.fstat(folder)
+    return info.st_dev, info.st_ino, os.fstatvfs(folder).f_fsid
 
 
-def plan_backup(source: Path, destination: Path, job: Job | None = None) -> BackupPlan:
+def check_destination(path: Path, expected: DestinationId) -> None:
+    try:
+        current = destination_id(path)
+    except OSError:
+        current = None
+    if current != expected:
+        raise ValueError("Destination drive disconnected, unmounted, or changed. Choose the folder again.")
+
+
+def plan_backup(source: Path, destination: Path, job: Job | None = None, *,
+                expected_destination: DestinationId | None = None) -> BackupPlan:
     source = source.expanduser().resolve(strict=True)
+    if expected_destination is not None:
+        check_destination(destination, expected_destination)
     destination = destination.expanduser().resolve(strict=True)
     if not source.is_dir() or not destination.is_dir():
         raise ValueError("Choose existing folders for both source and destination.")
@@ -108,7 +133,11 @@ def plan_backup(source: Path, destination: Path, job: Job | None = None) -> Back
         raise ValueError("Choose a destination outside the source folder.")
     if not os.access(destination, os.W_OK | os.X_OK):
         raise ValueError(f"Destination is not writable: {destination}")
-    identity = destination_id(destination.stat())
+    identity = expected_destination if expected_destination is not None else destination_id(destination)
+    try:
+        total, _used, available = shutil.disk_usage(destination)
+    except OSError as error:
+        raise ValueError(f"Cannot read destination capacity: {error}") from None
     name = f"{source.name}-{datetime.now():%Y-%m-%d_%H-%M-%S}"
     target = destination / name
     number = 1
@@ -126,7 +155,8 @@ def plan_backup(source: Path, destination: Path, job: Job | None = None) -> Back
         elif not stat.S_ISDIR(item.mode):
             reason = "symbolic link" if stat.S_ISLNK(item.mode) else "special file"
             skipped.append(f"{item.relative} ({reason})")
-    return BackupPlan(source, target, identity, entries, tuple(skipped), count, size)
+    check_destination(destination, identity)
+    return BackupPlan(source, target, identity, entries, tuple(skipped), count, size, available, total)
 
 
 def preserve(fd: int, item: Entry):
@@ -161,7 +191,13 @@ def publish(parent: int, plan: BackupPlan):
         raise OSError(err, os.strerror(err), plan.target)
 
 
-def copy_tree(plan: BackupPlan, source: int, target: int, job: Job, result: BackupResult):
+def verify_destination(plan: BackupPlan, parent: int):
+    if destination_id(parent) != plan.destination_id:
+        raise ValueError("Destination drive changed. Choose the folder again.")
+    check_destination(plan.target.parent, plan.destination_id)
+
+
+def copy_tree(plan: BackupPlan, source: int, target: int, parent: int, job: Job, result: BackupResult):
     def recheck():
         if (inventory(source, plan.source, job) != plan.entries or
                 Entry.read(Path("."), plan.source.lstat()) != plan.entries[0]):
@@ -171,10 +207,12 @@ def copy_tree(plan: BackupPlan, source: int, target: int, job: Job, result: Back
     for item in plan.entries[1:]:
         job.check()
         if stat.S_ISDIR(item.mode):
+            verify_destination(plan, parent)
             with directory(target, item.relative.parent) as dst:
                 os.mkdir(item.relative.name, 0o700, dir_fd=dst)
         elif stat.S_ISREG(item.mode):
             job.step(result.copied, plan.count, plan.source / item.relative)
+            verify_destination(plan, parent)
             with directory(source, item.relative.parent) as src, directory(target, item.relative.parent) as dst:
                 copy_file(src, dst, item)
             result.copied += 1
@@ -182,23 +220,35 @@ def copy_tree(plan: BackupPlan, source: int, target: int, job: Job, result: Back
     for item in reversed(plan.entries):
         job.check()
         if stat.S_ISDIR(item.mode):
+            verify_destination(plan, parent)
             with directory(target, item.relative) as fd:
                 preserve(fd, item)
 
 
 def _create_backup(plan: BackupPlan, job: Job, result: BackupResult):
+    check_destination(plan.target.parent, plan.destination_id)
     with open_root(plan.target.parent) as parent:
-        if destination_id(os.fstat(parent)) != plan.destination_id:
-            raise ValueError("Destination changed. Preview the backup again.")
+        verify_destination(plan, parent)
         if plan.target.parent.resolve(strict=True) != plan.target.parent:
             raise ValueError("Destination now uses a symbolic link.")
+        try:
+            _total, _used, available = shutil.disk_usage(plan.target.parent)
+        except OSError as error:
+            raise ValueError(f"Cannot read destination capacity: {error}") from None
+        if available < plan.size:
+            raise ValueError(
+                f"Not enough available space on destination ({available} bytes free, "
+                f"{plan.size} bytes needed). Free up space or choose another drive."
+            )
         if os.path.lexists(plan.target):
             raise ValueError("Backup name already exists. Preview the backup again.")
+        verify_destination(plan, parent)
         os.mkdir(plan.incomplete.name, 0o700, dir_fd=parent)
         result.location = plan.incomplete
         with open_root(plan.source) as source, directory(parent, Path(plan.incomplete.name)) as target:
-            copy_tree(plan, source, target, job, result)
+            copy_tree(plan, source, target, parent, job, result)
             job.check()
+            verify_destination(plan, parent)
             if not os.path.samestat(os.fstat(target), plan.incomplete.lstat()):
                 raise ValueError("Backup folder changed during copy.")
             publish(parent, plan)

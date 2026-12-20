@@ -4,12 +4,15 @@ import os
 from pathlib import Path
 import tempfile
 
+from .core.backup import DestinationId
+
 
 @dataclass(frozen=True)
 class Settings:
     organizer_folder: Path | None = None
     backup_destination: Path | None = None
     appearance: str = "system"
+    backup_destination_id: DestinationId | None = None
 
 
 def config_file() -> Path:
@@ -35,8 +38,14 @@ def load() -> Settings:
             raise ValueError(f"Invalid folder in preferences: {key}")
         return Path(value)
 
-    return Settings(folder("organizer_folder"), folder("backup_destination"),
-                    values.get("appearance", "system"))
+    destination = folder("backup_destination")
+    identity = values.get("backup_destination_id")
+    if identity is not None:
+        if (destination is None or not isinstance(identity, list) or len(identity) != 3
+                or any(type(part) is not int for part in identity)):
+            raise ValueError("Invalid backup destination identity in preferences.")
+        identity = tuple(identity)
+    return Settings(folder("organizer_folder"), destination, values.get("appearance", "system"), identity)
 
 
 def save(settings: Settings):
@@ -47,6 +56,8 @@ def save(settings: Settings):
         "backup_destination": str(settings.backup_destination) if settings.backup_destination else None,
         "appearance": settings.appearance,
     }
+    if settings.backup_destination_id is not None:
+        data["backup_destination_id"] = settings.backup_destination_id
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False, mode="w", encoding="utf-8") as tmp:
         path = Path(tmp.name)
         try:

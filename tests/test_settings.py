@@ -29,3 +29,16 @@ class SettingsTests(Sandbox):
             path.write_text(value)
             with self.assertRaises(ValueError):
                 load()
+
+    def test_saved_backup_selection_keeps_its_identity_after_replacement(self):
+        from ame_toolkit.core.backup import destination_id
+        from ame_toolkit.settings import Settings, load, save
+
+        destination = self.home / "Copies"
+        destination.mkdir()
+        original = Settings(backup_destination=destination, backup_destination_id=destination_id(destination))
+        save(original)
+        destination.rename(self.home / "Detached")
+        destination.mkdir()
+        self.assertEqual(load(), original)
+        self.assertNotEqual(load().backup_destination_id, destination_id(destination))

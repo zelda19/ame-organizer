@@ -1,0 +1,70 @@
+.toolbox {
+  background-color: color-mix(in srgb, var(--sidebar-bg-color) 95%, var(--accent-bg-color));
+}
+.tools { padding: 6px 10px; }
+.tools > row {
+  margin: 1px 0;
+  padding: 4px 12px;
+  border-radius: 9px;
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+              color 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.tools > row:selected {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 17%, transparent);
+  color: color-mix(in srgb, var(--accent-color) 65%, var(--sidebar-fg-color));
+  font-weight: bold;
+}
+.tools > row:selected:hover { background-color: color-mix(in srgb, var(--accent-bg-color) 24%, transparent); }
+.nav-section { margin: 19px 12px 6px; opacity: .72; }
+.overview {
+  background-color: color-mix(in srgb, var(--card-bg-color) 85%, var(--accent-bg-color));
+  border-radius: 18px;
+  padding: 18px 24px;
+}
+button.suggested-action {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 80%, black);
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+              transform 110ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+button.suggested-action:active { transform: scale(0.98); }
+.overview button { padding: 8px 18px; }
+.shortcut {
+  padding: 14px 16px;
+  border-radius: 14px;
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+              transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.shortcut:active { transform: scale(0.985); }
+.shortcut .shortcut-arrow { transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1); }
+.shortcut:hover .shortcut-arrow { transform: translateX(3px); }
+.drive-list { border-radius: 14px; }
+.drive-list > row { padding: 0; }
+.drive-list > row:not(:first-child) { border-top: 1px solid var(--border-color); }
+.drive-list > row:only-child { border-radius: 14px; }
+.drive-meter trough, .drive-meter progress { min-height: 7px; border-radius: 5px; }
+.drive-meter progress { transition: background-color 200ms cubic-bezier(0.23, 1, 0.32, 1); }
+progressbar.low progress { background-color: var(--warning-color); }
+progressbar.critical progress { background-color: var(--error-color); }
+.capacity { font-variant-numeric: tabular-nums; }
+.page-summary { margin-bottom: 2px; }
+.storage-switcher button { padding: 6px 10px; }
+.hint { opacity: .74; }
+.empty { padding: 28px 8px; }
+.empty image { opacity: .62; }
+.location { padding-top: 6px; padding-bottom: 6px; }
+.location label.title { font-weight: bold; }
+.boxed-list .subtitle { opacity: .75; font-weight: normal; }
+.boxed-list > row { transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1); }
+.boxed-list > row.chosen { background-color: color-mix(in srgb, var(--accent-bg-color) 10%, transparent); }
+@media (prefers-reduced-motion: reduce) {
+  button.suggested-action:active,
+  .shortcut:active,
+  .shortcut:hover .shortcut-arrow { transform: none; }
+  button.suggested-action,
+  .shortcut { transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1); }
+  .shortcut .shortcut-arrow { transition: none; }
+}
+@media (prefers-contrast: more) {
+  .hint, .nav-section, .boxed-list .subtitle { opacity: 1; }
+  .tools > row:selected { outline: 2px solid currentColor; outline-offset: -2px; }
+}

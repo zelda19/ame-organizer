@@ -1,11 +1,15 @@
 from pathlib import Path
 
-from gi.repository import Gtk
+from gi.repository import Adw, Gio, GLib, Gtk
 
-from .core.backup import apply_backup, plan_backup
+from .core.backup import apply_backup, destination_id, plan_backup
 from .core.inspect import format_count, format_size
 from .core.organizer import Restore, apply_moves, plan_moves, plan_undo, undo_moves
-from .widgets import Page, actions, button, clear, folder_row, group, label, listing, row
+from .core.storage import mount_ids, split_drives
+from .widgets import (
+    Page, actions, button, clear, drive_icon, drive_status, empty_state, file_icon,
+    folder_row, group, inset, label, listing, row, section, vertical,
+)
 
 
 class BatchSelection:
@@ -46,11 +50,21 @@ class BatchSelection:
             check.set_active(active)
         self.update()
 
-    def selectable_row(self, item, title, subtitle, accessible_label):
+    def selectable_row(self, item, title, subtitle, accessible_label, source):
         widget = row(title, subtitle)
         check = Gtk.CheckButton(active=item in self.selected, valign=Gtk.Align.CENTER)
         check.update_property([Gtk.AccessibleProperty.LABEL], [accessible_label])
         check.connect("toggled", self.toggle, item)
+
+        def highlight(check):
+            if check.get_active():
+                widget.add_css_class("chosen")
+            else:
+                widget.remove_css_class("chosen")
+
+        check.connect("toggled", highlight)
+        highlight(check)
+        widget.add_prefix(Gtk.Image(gicon=file_icon(source), pixel_size=20, css_classes=["accent"]))
         widget.add_prefix(check)
         widget.set_activatable_widget(check)
         self.checks.append(check)
@@ -104,9 +118,10 @@ class Organizer(BatchPage):
     def __init__(self, window):
         super().__init__(window)
         self.folder = window.settings.organizer_folder or Path.home() / "Downloads"
-        self.location = folder_row(window, "Organize files in", self.choose, self.folder)
+        self.heading("Organize files", "Review each destination before moving the selected files.")
+        self.location = folder_row(window, "Source folder", self.choose, self.folder)
         self.body.append(group(self.location))
-        self.body.append(actions(button("_Preview moves", self.enter, True),
+        self.body.append(actions(button("_Preview moves", self.enter),
                                  button("_Undo last file batch…", self.undo)))
         self.body.append(self.results)
 
@@ -121,14 +136,18 @@ class Organizer(BatchPage):
 
     def display(self, moves):
         if not moves:
-            self.results.append(label("No supported files here. Subfolders and hidden files are skipped."))
+            self.results.append(empty_state("folder-download-symbolic", "No files to organize",
+                                            "Try a different folder. Subfolders and hidden files are skipped."))
             return
-        self.results.append(label("Choose files to move", "heading"))
+        self.results.append(section(f"Move preview · {format_count(len(moves))}"))
         selection = BatchSelection(moves, "Move", self.confirm_moves)
 
         def make_row(move):
-            details = f"From {move.source.parent}\nTo {move.destination}"
-            return selection.selectable_row(move, move.source.name, details, f"Move {move.source.name}")
+            destination = move.destination
+            if destination.is_relative_to(Path.home()):
+                destination = Path("~") / destination.relative_to(Path.home())
+            return selection.selectable_row(move, move.source.name, f"→ {destination}",
+                                            f"Move {move.source.name} to {move.destination}", move.source)
 
         self.results.append(selection.controls())
         self.results.append(listing(moves, make_row))
@@ -146,24 +165,121 @@ class Organizer(BatchPage):
                             "Move", move, scroll)
 
 
+def _drive_mount(drive):
+    try:
+        entries = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape")
+        if drive.mount_id is not None and mount_ids(entries).get(drive.mountpoint) == drive.mount_id:
+            return destination_id(drive.mountpoint)
+    except OSError:
+        pass
+    return None
+
+
 class Backup(Page):
     def __init__(self, window):
         super().__init__(window)
         self.source = None
         self.destination = window.settings.backup_destination
-        self.source_row = folder_row(window, "Source folder", self.choose_source)
-        self.dest_row = folder_row(window, "Backup destination", self.choose_destination, self.destination)
+        self.destination_id = window.settings.backup_destination_id
+        self.heading("Back up a folder", "Make a dated copy you can open in your file manager.",
+                     image="backup")
+        self.source_row = folder_row(window, "Source folder", self.choose_source,
+                                     placeholder="Choose what to copy")
+        self.dest_row = folder_row(window, "Backup destination", self.choose_destination, self.destination,
+                                   placeholder="Choose where to save the copy")
         self.body.append(group(self.source_row, self.dest_row))
         self.preview = button("_Preview backup", self.scan, True)
-        self.body.append(actions(self.preview))
+        self.body.append(actions(self.preview, button("Choose from _drives…", self.pick_drive)))
         self.body.append(self.results)
         self.reset()
+
+    def enter(self):
+        self.window.drive_monitor.refresh()
+
+    def pick_drive(self):
+        drives = self.window.drives
+        body = inset(vertical(12), 16)
+        dialog = Adw.Dialog(title="Choose backup drive", content_width=460, content_height=380)
+        if not drives:
+            body.append(label("No storage devices detected yet. Connect a drive or use Backup destination above.",
+                              "hint"))
+        else:
+            def choose_from_mount(drive):
+                mountpoint = drive.mountpoint
+                mount = _drive_mount(drive)
+
+                def drive_changed():
+                    self.window.drive_monitor.refresh()
+                    self.window.error("The selected drive disconnected, unmounted, or changed. Choose the drive again.")
+
+                dialog.close()
+                if mount is None:
+                    drive_changed()
+                    return
+                chooser = Gtk.FileDialog(title="Choose backup folder",
+                                         initial_folder=Gio.File.new_for_path(str(mountpoint)))
+
+                def selected(source, result):
+                    try:
+                        file = source.select_folder_finish(result)
+                        if file.get_path() is None:
+                            self.window.error("Choose a local folder on this computer.")
+                            return
+                        path = Path(file.get_path()).resolve(strict=True)
+                        identity = destination_id(path)
+                        if _drive_mount(drive) != mount:
+                            drive_changed()
+                            return
+                        device, _inode, filesystem = mount
+                        if (not path.is_relative_to(mountpoint) or identity[0] != device
+                                or identity[2] != filesystem):
+                            raise ValueError("Choose a folder on the selected drive.")
+                        self.set_destination(path, identity)
+                    except GLib.Error as error:
+                        if error.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                            self.window.toast("Folder selection cancelled.")
+                        else:
+                            self.window.error(str(error))
+                    except (OSError, ValueError) as error:
+                        self.window.error(str(error))
+
+                chooser.select_folder(self.window, None, selected)
+
+            internal, external = split_drives(drives)
+            for heading, items in (("External drives", external), ("Internal storage", internal)):
+                if heading == "External drives" and not items:
+                    body.append(label(heading, "heading"))
+                    body.append(label("No external drives connected. Connect a USB drive, SSD or SD card.",
+                                      "hint"))
+                    continue
+                if not items:
+                    continue
+                body.append(label(heading, "heading"))
+                rows = []
+                for drive in items:
+                    details = [drive.connection]
+                    if drive.available is not None and drive.total is not None:
+                        details.append(f"{format_size(drive.available)} free of {format_size(drive.total)}")
+                    badge, _style = drive_status(drive)
+                    if badge:
+                        details.append(badge)
+                    selectable = drive.can_open and not drive.read_only and drive.mountpoint is not None
+                    action = (lambda selected=drive: choose_from_mount(selected)) if selectable else None
+                    item = row(drive.name, " · ".join(details), drive_icon(drive), action)
+                    item.set_sensitive(selectable)
+                    rows.append(item)
+                body.append(group(*rows))
+        content = Adw.ToolbarView(content=Gtk.ScrolledWindow(
+            child=body, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        content.add_top_bar(Adw.HeaderBar())
+        dialog.set_child(content)
+        dialog.present(self.window)
 
     def reset(self):
         clear(self.results)
         self.preview.set_sensitive(bool(self.source and self.destination))
-        self.results.append(label("Choose two folders to preview a dated copy. Hidden files are included. "
-                                  "Links and special files are skipped.", "dim-label"))
+        self.results.append(label("Hidden files and empty folders are included. Links and special files are skipped.",
+                                  "hint"))
 
     def choose_source(self, path):
         self.source = path
@@ -171,21 +287,55 @@ class Backup(Page):
         self.reset()
 
     def choose_destination(self, path):
+        try:
+            identity = destination_id(path)
+        except (OSError, ValueError) as error:
+            self.window.error(f"Could not select the backup destination.\n{error}")
+            return
+        self.set_destination(path, identity)
+
+    def set_destination(self, path, identity):
         self.destination = path
-        self.dest_row.set_subtitle(str(path or "Choose a folder"))
+        self.destination_id = identity
+        self.dest_row.set_subtitle(str(path or "Choose where to save the copy"))
         self.reset()
 
     def scan(self):
+        if self.destination_id is None:
+            self.window.error("Choose the backup destination again to verify the saved folder.")
+            return
+        source, destination, identity = self.source, self.destination, self.destination_id
         clear(self.results)
-        self.window.work("Preparing preview", lambda job: plan_backup(self.source, self.destination, job),
-                         self.display)
+        self.window.work(
+            "Preparing preview", lambda job: plan_backup(source, destination, job, expected_destination=identity),
+            self.display,
+        )
 
     def display(self, plan):
-        self.results.append(label("Backup preview", "heading"))
-        self.results.append(group(row("Source", str(plan.source)), row("New folder", str(plan.target)),
-                                  row(f"{format_count(plan.count)} · {format_size(plan.size)}",
-                                      f"{format_count(plan.size, 'byte')} · {len(plan.omissions)} skipped")))
-        self.results.append(actions(button("_Create backup…", lambda: self.confirm(plan), True)))
+        self.results.append(section("Backup preview"))
+        rows = [
+            row("Source", str(plan.source)),
+            row("New folder", str(plan.target)),
+            row(f"{format_count(plan.count)} · {format_size(plan.size)}",
+                f"{format_count(plan.size, 'byte')} · {len(plan.omissions)} skipped"),
+        ]
+        if plan.destination_available is not None and plan.destination_total is not None:
+            rows.append(row(
+                "Destination capacity",
+                f"{format_size(plan.destination_available)} available of {format_size(plan.destination_total)}",
+            ))
+        self.results.append(group(*rows))
+        create = button("_Create backup…", lambda: self.confirm(plan), True)
+        if not plan.has_space:
+            needed = format_size(plan.size)
+            free = format_size(plan.destination_available)
+            self.results.append(label(
+                f"Not enough available space on this destination ({free} free, {needed} needed). "
+                "Free up space or choose another drive.",
+                "error",
+            ))
+            create.set_sensitive(False)
+        self.results.append(actions(create))
         if plan.omissions:
             self.results.append(label("Skipped items", "heading"))
             self.results.append(listing(plan.omissions, lambda item: row(item)))
@@ -196,6 +346,7 @@ class Backup(Page):
                             lambda job: apply_backup(plan, job), self.finished))
 
     def finished(self, result):
+        self.window.drive_monitor.refresh()
         clear(self.results)
         title = "Backup complete"
         if result.cancelled:
@@ -210,4 +361,9 @@ class Backup(Page):
         if result.warning:
             self.results.append(label(result.warning, "warning"))
         if result.error:
-            self.results.append(label(f"{result.error}\nCheck the folders and preview again.", "warning"))
+            self.results.append(label(result.error, "warning"))
+        if (result.error or result.cancelled) and result.location and result.location.name.endswith(".incomplete"):
+            self.results.append(label(
+                "Incomplete files were preserved at the location above. Inspect them before starting a new backup.",
+                "hint",
+            ))

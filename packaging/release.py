@@ -26,8 +26,12 @@ def digest(path):
 
 def source_archive():
     archive = ARCH / f"{NAME}.tar.gz"
-    files = [ROOT / name for name in ("README.md", "pyproject.toml", "organizer.py", "assets/ame-profile.png")]
+    files = [ROOT / name for name in (
+        "README.md", "GUIDE.md", "pyproject.toml", "organizer.py", "assets/ame-profile.png", "assets/demo.png",
+    )]
     files.extend((ROOT / "data").glob("io.github.zelda19.AmeToolkit.*"))
+    files.append(ROOT / "src/ame_toolkit/style.css")
+    files.extend((ROOT / "src/ame_toolkit/art").glob("*.svg"))
     for folder in ("src/ame_toolkit", "tests"):
         files.extend((ROOT / folder).rglob("*.py"))
     with gzip.GzipFile(str(archive), "wb", mtime=0) as stream, tarfile.open(fileobj=stream, mode="w") as tar:

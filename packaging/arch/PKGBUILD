@@ -1,16 +1,21 @@
 pkgname=ame-toolkit
-pkgver=1.0.0
+pkgver=1.1.1
 pkgrel=1
 pkgdesc="Native file, backup and project tools for Linux"
 arch=('any')
 url="https://github.com/zelda19/ame-organizer"
 license=('unknown')
-depends=('python>=3.11' 'python-gobject' 'gtk4>=4.10' 'libadwaita>=1.7')
-optdepends=('git: inspect local project status' 'systemd: view local service status')
+depends=('python>=3.11' 'python-gobject' 'gtk4>=4.10' 'libadwaita>=1.7' 'util-linux')
+optdepends=(
+    'git: inspect local project status'
+    'systemd: view local service status'
+    'gvfs: mount, unmount and eject drives via desktop integration'
+    'udisks2: detect and manage removable storage devices'
+)
 makedepends=('python-build' 'python-setuptools' 'python-wheel' 'python-installer')
 checkdepends=('desktop-file-utils' 'appstream')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('7668c8428ff02e8d787e402885e9511efb0dc083ed50954ed36a84c4fd15c8cc')
+sha256sums=('180784ca3647657200dac8af3d254725b3d3b2c9410f1dfd38f14c6ce97cb3c0')
 
 build() {
     cd "$pkgname-$pkgver"

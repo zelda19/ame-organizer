@@ -1,0 +1,164 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_appimage:
+        description: Build x86-64 AppImage artifact
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-package:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            python python-gobject gtk4 libadwaita adwaita-icon-theme \
+            python-build python-setuptools python-wheel python-installer \
+            desktop-file-utils appstream namcap util-linux git weston dbus
+
+      - uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -t . -s tests -v
+
+      - name: Run GUI tests on headless Weston
+        run: |
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          export XDG_RUNTIME_DIR
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          dbus-run-session -- bash -e <<'BASH'
+          socket="$XDG_RUNTIME_DIR/ame-ci"
+          log="$XDG_RUNTIME_DIR/weston.log"
+          weston --backend=headless --renderer=pixman --socket=ame-ci \
+            --width=1024 --height=768 --log="$log" &
+          weston_pid=$!
+          stop_weston() {
+            kill "$weston_pid" 2>/dev/null || true
+            wait "$weston_pid" 2>/dev/null || true
+          }
+          trap stop_weston EXIT
+
+          for _ in {1..50}; do
+            if [[ -S "$socket" ]] || ! kill -0 "$weston_pid" 2>/dev/null; then
+              break
+            fi
+            sleep 0.1
+          done
+          if [[ ! -S "$socket" ]]; then
+            echo 'Weston failed to start.' >&2
+            if [[ -f "$log" ]]; then
+              cat "$log" >&2
+            fi
+            exit 1
+          fi
+
+          WAYLAND_DISPLAY=ame-ci GDK_BACKEND=wayland GSK_RENDERER=cairo AME_TEST_GUI=1 \
+            python3 -m unittest tests.test_gui -v
+          BASH
+
+      - name: Validate desktop and AppStream metadata
+        run: |
+          desktop-file-validate data/*.desktop
+          appstreamcli validate --no-net data/*.metainfo.xml
+
+      - name: Download and verify AppImage build tools
+        if: inputs.build_appimage
+        run: |
+          tools_dir=$(mktemp -d)
+          chmod 755 "$tools_dir"
+          python3 - "$tools_dir" <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import sys
+          from urllib.request import Request, urlopen
+
+          tools_dir = Path(sys.argv[1])
+          tools = (
+              ("appimagetool", "appimagetool-x86_64.AppImage", "APPIMAGETOOL", 0o755),
+              ("type2-runtime", "runtime-x86_64", "APPIMAGE_RUNTIME", 0o644),
+          )
+          with Path(os.environ["GITHUB_ENV"]).open("a") as env:
+              for repo, name, variable, mode in tools:
+                  endpoint = f"https://api.github.com/repos/AppImage/{repo}/releases/tags/continuous"
+                  request = Request(endpoint, headers={"Accept": "application/vnd.github+json"})
+                  with urlopen(request, timeout=30) as response:
+                      assets = json.load(response)["assets"]
+
+                  asset = next((item for item in assets if item["name"] == name), None)
+                  if asset is None:
+                      raise SystemExit(f"Release asset missing: {name}")
+                  expected = asset.get("digest") or ""
+                  if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected):
+                      raise SystemExit(f"Release asset has no SHA-256 digest: {name}")
+
+                  with urlopen(asset["browser_download_url"], timeout=60) as response:
+                      payload = response.read()
+                  actual = f"sha256:{hashlib.sha256(payload).hexdigest()}"
+                  if actual != expected:
+                      raise SystemExit(f"Release asset digest mismatch: {name}")
+
+                  target = tools_dir / name
+                  target.write_bytes(payload)
+                  target.chmod(mode)
+                  env.write(f"{variable}={target}\n")
+          PY
+
+      - name: Build release artifacts as an unprivileged user
+        env:
+          BUILD_APPIMAGE: ${{ inputs.build_appimage }}
+        run: |
+          useradd -m builder
+          chown -R builder:builder .
+
+          build_args=(--arch)
+          if [[ "$BUILD_APPIMAGE" == true ]]; then
+            build_args+=(--appimage)
+          fi
+          runuser -u builder -- python3 packaging/release.py "${build_args[@]}"
+
+      - name: Check release artifacts and Arch package
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          diff -u packaging/arch/.SRCINFO dist/arch/.SRCINFO
+          namcap dist/arch/PKGBUILD dist/arch/ame-toolkit-*.pkg.tar.*
+
+      - name: Smoke-test the AppImage CLI
+        if: inputs.build_appimage
+        run: |
+          shopt -s nullglob
+          images=(dist/Ame-Toolkit-*-x86_64.AppImage)
+          if [[ ${#images[@]} -ne 1 ]]; then
+            echo 'Expected exactly one AppImage in dist.' >&2
+            exit 1
+          fi
+          appimage=${images[0]}
+          chmod +x "$appimage"
+          "$appimage" --appimage-extract-and-run --version
+          dbus-run-session -- "$appimage" --appimage-extract-and-run drives --json \
+            | python3 -m json.tool >/dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ame-toolkit-artifacts
+          path: |
+            dist/arch/ame-toolkit-*.tar.gz
+            dist/arch/ame-toolkit-*.pkg.tar.*
+            dist/*.whl
+            dist/Ame-Toolkit-*-x86_64.AppImage
+            dist/SHA256SUMS

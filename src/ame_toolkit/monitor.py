@@ -4,7 +4,7 @@ from gi.repository import Adw, Gtk
 
 from .core.activity import batch_files, history
 from .core.services import filter_services, services
-from .widgets import Page, actions, button, clear, group, inset, label, listing, row, vertical
+from .widgets import Page, actions, button, clear, empty_state, group, inset, label, listing, row, vertical
 
 
 def chooser(title, options):
@@ -14,6 +14,7 @@ def chooser(title, options):
 class Services(Page):
     def __init__(self, window):
         super().__init__(window)
+        self.heading("Service status", action=button("_Refresh", self.enter))
         self.snapshot = ()
         self.problem = None
         self.scope = chooser("Service manager", ["System", "User"])
@@ -22,11 +23,10 @@ class Services(Page):
         self.state.connect("notify::selected", lambda *_: self.display())
         self.search = Gtk.SearchEntry(placeholder_text="Search names and descriptions")
         self.search.connect("search-changed", lambda *_: self.display())
-        self.header = label("", "dim-label")
+        self.header = label("", "hint")
         self.body.append(group(self.scope, self.state))
-        self.body.append(self.search)
-        self.body.append(actions(button("_Refresh", self.enter, True),
-                                 button("C_lear filters", self.reset)))
+        self.search.set_hexpand(True)
+        self.body.append(actions(self.search, button("C_lear filters", self.reset)))
         self.body.append(self.header)
         self.body.append(self.results)
 
@@ -64,7 +64,8 @@ class Services(Page):
         state = (None, "active", "inactive", "failed")[self.state.get_selected()]
         matches = filter_services(self.snapshot, self.search.get_text(), state)
         if not matches:
-            self.results.append(label("No matching services. Clear the filters or try the other manager."))
+            self.results.append(empty_state("system-search-symbolic", "No matching services",
+                                            "Clear the filters or try the other manager."))
             return
         failed = sum(item.active == "failed" for item in self.snapshot)
         self.results.append(label(f"{len(matches)} of {len(self.snapshot)} services · {failed} failed overall",
@@ -86,10 +87,10 @@ class Services(Page):
 class Activity(Page):
     def __init__(self, window):
         super().__init__(window)
-        self.kind = chooser("Activity", ["All", "Organizer", "Undo", "Backup", "Batch rename"])
+        self.heading("File history", action=button("_Refresh", self.enter))
+        self.kind = chooser("Show operations", ["All", "Organizer", "Undo", "Backup", "Batch rename"])
         self.kind.connect("notify::selected", lambda *_: self.enter())
         self.body.append(group(self.kind))
-        self.body.append(actions(button("_Refresh", self.enter, True)))
         self.body.append(self.results)
         self.limit = 20
 
@@ -109,7 +110,8 @@ class Activity(Page):
     def display(self, events):
         clear(self.results)
         if not events:
-            self.results.append(label("No activity recorded for this selection. Previews are not recorded."))
+            self.results.append(empty_state("document-open-recent-symbolic", "No activity for this selection",
+                                            "Previews are not recorded."))
             return
         self.results.append(listing(events[:self.limit], self.event_row))
         if len(events) > self.limit:
@@ -134,7 +136,7 @@ class Activity(Page):
 
     def show_details(self, event, files):
         body = inset(vertical(), 16)
-        body.append(label(event.date, "dim-label"))
+        body.append(label(event.date, "hint"))
         body.append(label(event.status, "title-3"))
         if event.timestamp is not None:
             body.append(label(event.summary))

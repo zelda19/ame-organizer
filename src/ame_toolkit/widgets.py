@@ -20,6 +20,37 @@ def label(text="", *classes):
                      css_classes=list(classes))
 
 
+def art(name, size, height=None):
+    path = Path(__file__).with_name("art") / f"{name}.svg"
+    if height:
+        picture = Gtk.Picture.new_for_filename(str(path))
+        picture.set_size_request(size, height)
+        return picture
+    return Gtk.Image(file=str(path), pixel_size=size, accessible_role=Gtk.AccessibleRole.PRESENTATION)
+
+
+def section(title, *controls):
+    bar = Adw.WrapBox(child_spacing=8, line_spacing=8)
+    heading = label(title, "title-3")
+    heading.set_hexpand(True)
+    bar.append(heading)
+    for control in controls:
+        bar.append(control)
+    return bar
+
+
+def empty_state(icon, title, detail):
+    box = vertical(6)
+    box.add_css_class("empty")
+    box.append(Gtk.Image(icon_name=icon, pixel_size=38, margin_bottom=6))
+    for text, style in ((title, "title-3"), (detail, "hint")):
+        line = label(text, style)
+        line.set_xalign(0.5)
+        line.set_justify(Gtk.Justification.CENTER)
+        box.append(line)
+    return box
+
+
 def button(text, action, primary=False):
     widget = Gtk.Button(label=text, use_underline=True, valign=Gtk.Align.CENTER)
     if primary:
@@ -55,6 +86,11 @@ def row(title, subtitle="", icon=None, action=None):
     return item
 
 
+def file_icon(path):
+    mime, _ = Gio.content_type_guess(path.name, None)
+    return Gio.content_type_get_symbolic_icon(mime)
+
+
 def folder_row(window, title, choose, path=None, placeholder="Choose a folder"):
     def select():
         dialog = Gtk.FileDialog(title=title)
@@ -74,7 +110,10 @@ def folder_row(window, title, choose, path=None, placeholder="Choose a folder"):
 
         dialog.select_folder(window, None, selected)
 
-    return row(title, str(path) if path else placeholder, "folder-symbolic", select)
+    item = row(title, str(path) if path else placeholder, action=select)
+    item.add_prefix(Gtk.Image(icon_name="folder-symbolic", pixel_size=24, css_classes=["accent"]))
+    item.add_css_class("location")
+    return item
 
 
 def clear(box):
@@ -113,7 +152,113 @@ def usage(report):
     fraction = report.used / report.total if report.total else 0
     box.append(Gtk.ProgressBar(fraction=fraction))
     box.append(label(f"{format_size(report.used)} of {format_size(report.total)} used"
-                     f"  ·  {fraction:.0%}", "dim-label"))
+                     f"  ·  {fraction:.0%}", "hint"))
+    card = vertical(0)
+    card.add_css_class("card")
+    card.append(box)
+    return card
+
+
+def drive_icon(drive):
+    if drive.encrypted and not drive.mounted:
+        return "changes-prevent-symbolic"
+    if drive.connection == "SD Card":
+        return "media-flash-symbolic"
+    if not drive.internal or drive.connection in ("USB Drive", "External SSD", "External HDD", "Removable Drive"):
+        return "drive-removable-media-symbolic"
+    return "drive-harddisk-symbolic"
+
+
+def drive_status(drive):
+    if drive.status == "encrypted":
+        return "Encrypted · locked", "warning"
+    if drive.status == "inaccessible":
+        return "Inaccessible", "error"
+    if drive.status == "read_only":
+        return "Read-only", "warning"
+    if drive.status == "unmounted":
+        return "Unmounted", "hint"
+    if drive.warning == "critical":
+        return "Critically low", "error"
+    if drive.warning == "low":
+        return "Low space", "warning"
+    return None, None
+
+
+def drive_card(drive, *, compact=False, buttons=()):
+    from .core.inspect import format_size
+
+    box = inset(Gtk.Box(spacing=14), 14 if compact else 18)
+    icon = Gtk.Image(icon_name=drive_icon(drive), pixel_size=22 if compact else 28)
+    box.append(icon)
+    content = vertical(6 if compact else 9)
+    content.set_hexpand(True)
+    box.append(content)
+    header = Adw.WrapBox(child_spacing=10, line_spacing=4)
+    title = label(drive.name, "heading" if compact else "title-3")
+    title.set_hexpand(True)
+    header.append(title)
+    badge_text, badge_style = drive_status(drive)
+    if badge_text:
+        header.append(label(badge_text, "caption-heading", badge_style))
+    content.append(header)
+    parts = [drive.connection]
+    if drive.filesystem:
+        parts.append(drive.filesystem)
+    if drive.mountpoint is not None:
+        parts.append(str(drive.mountpoint))
+    elif drive.device:
+        parts.append(drive.device)
+    details = label(" · ".join(parts), "hint", "caption")
+    if not compact:
+        content.append(details)
+    if drive.accessible and drive.total and drive.used is not None and drive.available is not None:
+        fraction = min(max(drive.used / drive.total, 0.0), 1.0)
+        summary = f"{format_size(drive.available)} free of {format_size(drive.total)}"
+        header.append(label(summary, "caption", "capacity"))
+        bar = Gtk.ProgressBar(fraction=fraction, css_classes=["drive-meter"])
+        if drive.warning in ("low", "critical"):
+            bar.add_css_class(drive.warning)
+        bar.update_property([Gtk.AccessibleProperty.LABEL], [f"{drive.name} storage usage"])
+        content.append(bar)
+        footer = Gtk.Box(spacing=8)
+        detail = details if compact else label(f"{format_size(drive.used)} used", "hint", "caption")
+        detail.set_hexpand(True)
+        footer.append(detail)
+        footer.append(label(f"{fraction:.0%} used", "caption", "hint", "capacity"))
+        content.append(footer)
+    elif compact:
+        content.append(details)
+
+    if drive.error and (not compact or drive.status == "inaccessible"):
+        style = "error" if drive.status == "inaccessible" else "warning"
+        content.append(label(drive.error, style, "caption"))
+
+    if buttons:
+        content.append(actions(*buttons))
+
+    if compact:
+        return box
+
+    card = vertical(0)
+    card.add_css_class("card")
+    card.append(box)
+    return card
+
+
+def empty_external_card(compact=False):
+    box = inset(Gtk.Box(spacing=12), 12 if compact else 16)
+    box.append(Gtk.Image(icon_name="drive-removable-media-symbolic", pixel_size=18 if compact else 24,
+                         css_classes=["hint"]))
+    text = vertical(2)
+    text.set_valign(Gtk.Align.CENTER)
+    text.append(label("No external drives connected", "heading" if compact else "title-4"))
+    if not compact:
+        text.append(label("Connect a USB drive, external SSD, HDD or SD card. It will appear here automatically.",
+                          "hint"))
+    box.append(text)
+    if compact:
+        return box
     card = vertical(0)
     card.add_css_class("card")
     card.append(box)
@@ -124,9 +269,24 @@ class Page(Gtk.ScrolledWindow):
     def __init__(self, window):
         super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.window = window
-        self.body = inset(vertical(18), 20)
-        self.set_child(Adw.Clamp(child=self.body, maximum_size=680, tightening_threshold=520))
+        self.body = inset(vertical(20), 18)
+        self.set_child(Adw.Clamp(child=self.body, maximum_size=800, tightening_threshold=630))
         self.results = vertical(12)
+
+    def heading(self, title, detail=None, *, action=None, image=None):
+        block = Gtk.Box(spacing=14, css_classes=["page-summary"])
+        if image:
+            block.append(art(image, 52))
+        text = vertical(4)
+        text.set_hexpand(True)
+        text.append(label(title, "title-3"))
+        if detail:
+            text.append(label(detail, "hint"))
+        block.append(text)
+        if action:
+            self.body.append(actions(block, action))
+        else:
+            self.body.append(block)
 
     def enter(self):
         pass
