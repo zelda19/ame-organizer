@@ -603,7 +603,7 @@ class Preferences(Page):
         dialog = Adw.AboutDialog(application_name="Ame Toolkit",
                                  application_icon="io.github.zelda19.AmeToolkit",
                                  developer_name="zelda19", version=__version__,
-                                 website="https://github.com/zelda19/ame-organizer",
+                                 website="https://github.com/zelda19/ame-toolkit",
                                  comments="Local tools for files, projects and notes.")
         dialog.present(self.window)
 

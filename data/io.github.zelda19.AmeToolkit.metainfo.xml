@@ -18,7 +18,7 @@
     open saved projects and review local Git and systemd status.</p>
   </description>
   <launchable type="desktop-id">io.github.zelda19.AmeToolkit.desktop</launchable>
-  <url type="homepage">https://github.com/zelda19/ame-organizer</url>
+  <url type="homepage">https://github.com/zelda19/ame-toolkit</url>
   <provides><binary>ame</binary></provides>
   <content_rating type="oars-1.1"/>
   <releases>

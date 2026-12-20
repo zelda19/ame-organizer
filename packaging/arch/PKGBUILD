@@ -3,7 +3,7 @@ pkgver=2.0.0
 pkgrel=1
 pkgdesc="Native file, backup and project tools for Linux"
 arch=('any')
-url="https://github.com/zelda19/ame-organizer"
+url="https://github.com/zelda19/ame-toolkit"
 license=('MIT')
 depends=('python>=3.11' 'python-gobject' 'gtk4>=4.10' 'libadwaita>=1.7' 'util-linux')
 optdepends=(
