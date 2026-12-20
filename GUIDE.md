@@ -1,6 +1,6 @@
 # Ame Toolkit Technical Guide
 
-Ame Toolkit `v2.0.0` is a native Linux desktop workbench (`GTK 4 / libadwaita`) paired with a display-free Python CLI (`ame`). All operations run locally and offline.
+Ame Toolkit `v2.0.1` is a native Linux desktop workbench (`GTK 4 / libadwaita`) paired with a display-free Python CLI (`ame`). All operations run locally and offline.
 
 ## Requirements
 

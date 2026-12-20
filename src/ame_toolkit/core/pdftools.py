@@ -180,6 +180,8 @@ def _run_tool(
     rw_dirs: tuple[Path | str, ...] = (),
     stdin_data: str | None = None,
 ) -> tuple[str, str]:
+    if not ro_paths and not rw_dirs:
+        raise ValueError(f"Tool call '{name}' must explicitly declare ro_paths or rw_dirs.")
     job.check()
     wrapped = sandbox_command(command, ro_paths=ro_paths, rw_dirs=rw_dirs)
     try:
@@ -449,7 +451,8 @@ def split_pdf(source: Path, output: Path, pages: str, job: Job | None = None) ->
     with tempfile.TemporaryDirectory(prefix="ame-split-") as tmp_dir:
         tmp_root = Path(tmp_dir)
         pattern = tmp_root / "page-%d.pdf"
-        _run_tool([pdfseparate, str(src), str(pattern)], "pdfseparate", "poppler", job)
+        _run_tool([pdfseparate, str(src), str(pattern)], "pdfseparate", "poppler", job,
+                  ro_paths=(src,), rw_dirs=(tmp_root,))
         available = sorted(tmp_root.glob("page-*.pdf"), key=lambda p: int(p.stem.split("-")[1]))
         max_pages = len(available)
         if max_pages == 0:
@@ -464,7 +467,8 @@ def split_pdf(source: Path, output: Path, pages: str, job: Job | None = None) ->
             if len(selected) == 1:
                 shutil.copyfile(selected[0], temp_path)
             else:
-                _run_tool([pdfunite, *(str(p) for p in selected), str(temp_path)], "pdfunite", "poppler", job)
+                _run_tool([pdfunite, *(str(p) for p in selected), str(temp_path)], "pdfunite", "poppler", job,
+                          ro_paths=tuple(selected), rw_dirs=(out.parent,))
             return publish_new(temp_path, out)
         finally:
             temp_path.unlink(missing_ok=True)
@@ -493,7 +497,8 @@ def pdf_to_images(
     ext = ".png" if key == "png" else ".jpg"
     with tempfile.TemporaryDirectory(prefix="ame-ppm-") as tmp_dir:
         prefix = Path(tmp_dir) / "page"
-        _run_tool([pdftoppm, f"-{key}", "-r", str(dpi), "--", str(src), str(prefix)], "pdftoppm", "poppler", job, timeout=180)
+        _run_tool([pdftoppm, f"-{key}", "-r", str(dpi), "--", str(src), str(prefix)], "pdftoppm", "poppler", job,
+                  timeout=180, ro_paths=(src,), rw_dirs=(Path(tmp_dir),))
         produced = sorted(Path(tmp_dir).glob(f"page-*{ext}"))
         if not produced:
             raise ValueError("No pages were rendered from this PDF.")
@@ -522,7 +527,8 @@ def extract_pdf_images(source: Path, output_dir: Path, job: Job | None = None) -
     pdfimages = _require_tool("pdfimages", "poppler")
     with tempfile.TemporaryDirectory(prefix="ame-pdfimg-") as tmp_dir:
         prefix = Path(tmp_dir) / "img"
-        _run_tool([pdfimages, "-png", "--", str(src), str(prefix)], "pdfimages", "poppler", job, timeout=180)
+        _run_tool([pdfimages, "-png", "--", str(src), str(prefix)], "pdfimages", "poppler", job,
+                  timeout=180, ro_paths=(src,), rw_dirs=(Path(tmp_dir),))
         produced = sorted(Path(tmp_dir).glob("img-*.png"))
         outputs: list[Path] = []
         for idx, item in enumerate(produced, start=1):
@@ -551,7 +557,6 @@ def rotate_pdf(source: Path, output: Path, degrees: int, job: Job | None = None)
     gs = _require_tool("gs", "ghostscript")
     temp_path = make_temp_path(out.parent, ".pdf")
     escaped_temp = str(temp_path).replace("%", "%%")
-    ps_rotate = f"<</Orientation {(4 - degrees // 90) % 4}>> setpagedevice"
     try:
         _run_tool(
             [
@@ -572,6 +577,8 @@ def rotate_pdf(source: Path, output: Path, degrees: int, job: Job | None = None)
             "ghostscript",
             job,
             timeout=180,
+            ro_paths=(src,),
+            rw_dirs=(out.parent,),
         )
         return publish_new(temp_path, out)
     finally:

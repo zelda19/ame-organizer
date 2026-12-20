@@ -164,14 +164,14 @@ def _unique_extract_dir(parent: Path, stem: str) -> Path:
 def _list_with_external(src: Path, kind: str, job: Job) -> tuple[ArchiveEntry, ...]:
     if kind == "tar.zst":
         if bsdtar := shutil.which("bsdtar"):
-            stdout, _ = _run_tool([bsdtar, "-tf", str(src)], "bsdtar", "libarchive", job)
+            stdout, _ = _run_tool([bsdtar, "-tf", str(src)], "bsdtar", "libarchive", job, ro_paths=(src,))
             return tuple(
                 ArchiveEntry(line, 0, line.endswith("/"))
                 for line in stdout.splitlines() if line
             )
         if shutil.which("tar") and shutil.which("zstd"):
             tar_bin = shutil.which("tar")
-            stdout, _ = _run_tool([tar_bin, "--zstd", "-tf", str(src)], "tar", "tar + zstd", job)
+            stdout, _ = _run_tool([tar_bin, "--zstd", "-tf", str(src)], "tar", "tar + zstd", job, ro_paths=(src,))
             return tuple(
                 ArchiveEntry(line, 0, line.endswith("/"))
                 for line in stdout.splitlines() if line
@@ -179,21 +179,21 @@ def _list_with_external(src: Path, kind: str, job: Job) -> tuple[ArchiveEntry, .
         raise ValueError("Reading .tar.zst requires bsdtar (libarchive) or tar + zstd.")
     if kind == "7z":
         if sevenz := shutil.which("7z"):
-            stdout, _ = _run_tool([sevenz, "l", "-slt", "--", str(src)], "7z", "p7zip", job)
+            stdout, _ = _run_tool([sevenz, "l", "-slt", "--", str(src)], "7z", "p7zip", job, ro_paths=(src,))
             return _parse_7z_slt(stdout)
         if bsdtar := shutil.which("bsdtar"):
-            stdout, _ = _run_tool([bsdtar, "-tf", str(src)], "bsdtar", "libarchive", job)
+            stdout, _ = _run_tool([bsdtar, "-tf", str(src)], "bsdtar", "libarchive", job, ro_paths=(src,))
             return tuple(ArchiveEntry(line, 0, line.endswith("/")) for line in stdout.splitlines() if line)
         raise ValueError("Reading .7z archives requires 7z (p7zip) or bsdtar (libarchive).")
     if kind == "rar":
         if unrar := shutil.which("unrar"):
-            stdout, _ = _run_tool([unrar, "lb", "--", str(src)], "unrar", "unrar", job)
+            stdout, _ = _run_tool([unrar, "lb", "--", str(src)], "unrar", "unrar", job, ro_paths=(src,))
             return tuple(ArchiveEntry(line, 0, line.endswith("/")) for line in stdout.splitlines() if line)
         if bsdtar := shutil.which("bsdtar"):
-            stdout, _ = _run_tool([bsdtar, "-tf", str(src)], "bsdtar", "libarchive", job)
+            stdout, _ = _run_tool([bsdtar, "-tf", str(src)], "bsdtar", "libarchive", job, ro_paths=(src,))
             return tuple(ArchiveEntry(line, 0, line.endswith("/")) for line in stdout.splitlines() if line)
         if sevenz := shutil.which("7z"):
-            stdout, _ = _run_tool([sevenz, "l", "-slt", "--", str(src)], "7z", "p7zip", job)
+            stdout, _ = _run_tool([sevenz, "l", "-slt", "--", str(src)], "7z", "p7zip", job, ro_paths=(src,))
             return _parse_7z_slt(stdout)
         raise ValueError("Reading .rar archives requires unrar, bsdtar (libarchive), or 7z (p7zip).")
     raise ValueError(f"Unsupported archive format: {kind}")
@@ -477,7 +477,8 @@ def create_archive(
                         job.step(index, len(items), path)
                         tf.add(path, arcname=arcname, recursive=False)
                 zstd = _require_tool("zstd", "zstd")
-                _run_tool([zstd, "-f", "-q", "-o", str(temp_path), "--", str(tar_temp)], "zstd", "zstd", job)
+                _run_tool([zstd, "-f", "-q", "-o", str(temp_path), "--", str(tar_temp)], "zstd", "zstd", job,
+                          ro_paths=(tar_temp,), rw_dirs=(out.parent,))
             finally:
                 tar_temp.unlink(missing_ok=True)
         return publish_new(temp_path, out)

@@ -75,7 +75,6 @@ def sandbox_command(
     bwrap = bwrap_path()
     if not bwrap:
         return cmd
-    home_dir = str(rw_dirs[0]) if rw_dirs else "/tmp"
     args = [
         bwrap,
         "--die-with-parent",
@@ -85,7 +84,7 @@ def sandbox_command(
         "--dev", "/dev",
         "--tmpfs", "/tmp",
         *_system_binds(),
-        "--setenv", "HOME", home_dir,
+        "--setenv", "HOME", "/tmp",
     ]
     seen_rw: set[str] = set()
     for raw in rw_dirs:

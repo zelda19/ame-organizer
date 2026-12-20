@@ -233,7 +233,13 @@ class ImageToolsTests(TemporaryHome):
         timer.start()
         try:
             with self.assertRaises(Cancelled):
-                pdftools._run_tool([sys.executable, "-c", "import time; time.sleep(10)"], "python", "python", job)
+                pdftools._run_tool(
+                    [sys.executable, "-c", "import time; time.sleep(10)"],
+                    "python",
+                    "python",
+                    job,
+                    ro_paths=(self.home,),
+                )
         finally:
             timer.cancel()
 

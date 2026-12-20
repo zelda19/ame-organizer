@@ -27,12 +27,71 @@ class SecurityHardeningTests(TemporaryHome):
             self.assertEqual(wrapped[0], "/usr/bin/bwrap")
             for flag in ("--die-with-parent", "--unshare-all", "--cap-drop", "ALL", "--ro-bind", "--bind"):
                 self.assertIn(flag, wrapped)
+            home_idx = wrapped.index("HOME")
+            self.assertEqual(wrapped[home_idx + 1], "/tmp")
+            self.assertNotEqual(wrapped[home_idx + 1], str(out_dir))
             self.assertEqual(wrapped[-2:], ["gs", str(src)])
+
+        with self.assertRaisesRegex(ValueError, "ro_paths or rw_dirs"):
+            pdftools._run_tool(["true"], "true", "coreutils", pdftools.Job())
 
         sandbox.reset_sandbox_cache()
         with patch.object(sandbox, "bwrap_path", return_value=None):
             self.assertFalse(sandbox.is_bwrap_available())
         sandbox.reset_sandbox_cache()
+
+    def test_live_bwrap_pdf_and_archive_integration(self):
+        import subprocess
+        from tests.test_media import _make_text_pdf
+
+        sandbox.reset_sandbox_cache()
+        if not sandbox.is_bwrap_available():
+            self.skipTest("bwrap user namespaces unavailable in this environment")
+
+        out_dir = self.home / "out"
+        out_dir.mkdir()
+
+        if all(shutil.which(cmd) for cmd in ("pdfseparate", "pdfunite", "pdftotext", "pdftoppm", "pdfimages", "gs")):
+            p1 = _make_text_pdf(self.home / "p1.pdf", "One")
+            p2 = _make_text_pdf(self.home / "p2.pdf", "Two")
+            merged = pdftools.merge_pdfs([p1, p2], out_dir / "merged.pdf")
+            split = pdftools.split_pdf(merged, out_dir / "split.pdf", "2")
+            self.assertIn("Two", pdftools.extract_text(split))
+            rotated = pdftools.rotate_pdf(p1, out_dir / "rot.pdf", 90)
+            self.assertTrue(rotated.is_file())
+            imgs_dir = out_dir / "imgs"
+            imgs_dir.mkdir()
+            pages = pdftools.pdf_to_images(merged, imgs_dir, fmt="png", dpi=72)
+            self.assertEqual(len(pages), 2)
+            emb_dir = out_dir / "emb"
+            emb_dir.mkdir()
+            pdftools.extract_pdf_images(merged, emb_dir)
+            self.assertFalse((out_dir / ".cache").exists())
+            self.assertFalse((out_dir / ".config").exists())
+
+        sample = self.home / "hello.txt"
+        sample.write_text("bwrap test", encoding="utf-8")
+        if shutil.which("zstd") and (shutil.which("bsdtar") or shutil.which("tar")):
+            tzst = out_dir / "sample.tar.zst"
+            archives.create_archive([sample], tzst, fmt="tar.zst")
+            info = archives.inspect_archive(tzst)
+            self.assertTrue(any("hello.txt" in e.name for e in info.entries))
+            ext_dir = out_dir / "tzst_ext"
+            ext_dir.mkdir()
+            folder, count = archives.extract_archive(tzst, ext_dir)
+            self.assertEqual(count, 1)
+            self.assertTrue((folder / "hello.txt").is_file())
+
+        if shutil.which("7z"):
+            arc7z = out_dir / "sample.7z"
+            subprocess.run(["7z", "a", "-y", str(arc7z), str(sample)], check=True, stdout=subprocess.DEVNULL)
+            info7z = archives.inspect_archive(arc7z)
+            self.assertTrue(any("hello.txt" in e.name for e in info7z.entries))
+            ext7z = out_dir / "7z_ext"
+            ext7z.mkdir()
+            folder7z, count7z = archives.extract_archive(arc7z, ext7z)
+            self.assertEqual(count7z, 1)
+            self.assertTrue((folder7z / "hello.txt").is_file())
 
     def test_pdf_protect_and_unlock_keep_passwords_out_of_argv(self):
         src = self.home / "plain.pdf"
