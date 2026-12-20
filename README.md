@@ -26,7 +26,23 @@ Ame Toolkit is a fast, offline, privacy-first Linux desktop workbench (`GTK 4 / 
 
 ## Get started
 
-Run from source:
+### Arch Linux
+
+```bash
+sudo pacman -U ./ame-toolkit-2.0.0-1-any.pkg.tar.zst
+```
+
+### Portable AppImage (x86-64)
+
+```bash
+chmod +x Ame-Toolkit-2.0.0-x86_64.AppImage
+./Ame-Toolkit-2.0.0-x86_64.AppImage
+./Ame-Toolkit-2.0.0-x86_64.AppImage --version
+```
+
+If FUSE is unavailable, pass `--appimage-extract-and-run` before any Ame arguments.
+
+### Run from source
 
 ```bash
 PYTHONPATH=src python3 -m ame_toolkit
@@ -40,7 +56,7 @@ PYTHONPATH=src python3 -m ame_toolkit drives
 PYTHONPATH=src python3 -m ame_toolkit inspect README.md
 ```
 
-[Technical guide](GUIDE.md) · Installation, keyboard shortcuts, CLI reference, optional dependencies, and safety architecture.
+[Technical guide](GUIDE.md) · Requirements, optional dependencies, keyboard shortcuts, CLI reference, and safety architecture.
 
 ## License
 
