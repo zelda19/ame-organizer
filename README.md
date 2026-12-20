@@ -6,7 +6,7 @@
 [![AppImage](https://img.shields.io/badge/format-AppImage-555555)](GUIDE.md#portable-appimage)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-An all-in-one offline desktop app for everyday file, document, media, and storage tasks on Linux. Everything runs locally on your computer—no accounts, no subscriptions, and no uploading private files to websites.
+An all-in-one offline desktop app for everyday file, document, media, and storage tasks on Linux. Everything runs locally on your computer no accounts, no subscriptions, and no uploading private files to websites.
 
 ![Home screen showing quick actions, file drop area, and storage overview](assets/demo-v2.png)
 
