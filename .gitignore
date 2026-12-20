@@ -3,6 +3,8 @@ __pycache__/
 .venv/
 plan.md
 DESIGN.md
+PRODUCT.md
+.impeccable/
 *.egg-info/
 build/
 dist/
