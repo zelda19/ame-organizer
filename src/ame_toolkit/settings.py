@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 
 from .core.backup import DestinationId
+from .registry import DEFAULT_PINNED, VALID_TOOL_IDS
 
 
 @dataclass(frozen=True)
@@ -13,6 +14,7 @@ class Settings:
     backup_destination: Path | None = None
     appearance: str = "system"
     backup_destination_id: DestinationId | None = None
+    pinned_tools: tuple[str, ...] = DEFAULT_PINNED
 
 
 def config_file() -> Path:
@@ -45,7 +47,17 @@ def load() -> Settings:
                 or any(type(part) is not int for part in identity)):
             raise ValueError("Invalid backup destination identity in preferences.")
         identity = tuple(identity)
-    return Settings(folder("organizer_folder"), destination, values.get("appearance", "system"), identity)
+    pinned = values.get("pinned_tools")
+    if pinned is None:
+        pinned_tools = DEFAULT_PINNED
+    else:
+        if not isinstance(pinned, list) or any(not isinstance(item, str) for item in pinned):
+            raise ValueError("Invalid pinned tools in preferences.")
+        pinned_tools = tuple(dict.fromkeys(item for item in pinned if item in VALID_TOOL_IDS))
+    return Settings(
+        folder("organizer_folder"), destination, values.get("appearance", "system"),
+        identity, pinned_tools,
+    )
 
 
 def save(settings: Settings):
@@ -58,6 +70,8 @@ def save(settings: Settings):
     }
     if settings.backup_destination_id is not None:
         data["backup_destination_id"] = settings.backup_destination_id
+    if settings.pinned_tools != DEFAULT_PINNED:
+        data["pinned_tools"] = list(settings.pinned_tools)
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False, mode="w", encoding="utf-8") as tmp:
         path = Path(tmp.name)
         try:

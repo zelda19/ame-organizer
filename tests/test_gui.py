@@ -378,11 +378,10 @@ class WindowTests(TemporaryHome):
 
         home = self.window.pages["Home"]
         home.set_drives(internal_only)
-        home_text = self.page_text(home.storage_box)
+        home_text = self.page_text(home.drive_strip)
         self.assertIn("System", home_text)
         self.assertIn("Home", home_text)
-        self.assertIn("No external drives connected", home_text)
-        bars = list(self.widgets(home.storage_box, Gtk.ProgressBar))
+        bars = list(self.widgets(home.drive_strip, Gtk.ProgressBar))
         self.assertTrue(bars[0].has_css_class("low"))
         self.assertTrue(bars[1].has_css_class("critical"))
 
@@ -447,31 +446,42 @@ class WindowTests(TemporaryHome):
         self.assertIn("unmounted", self.window.get_visible_dialog().get_body())
 
     def test_home_preview_uses_current_folder_and_keeps_shortcuts(self):
-        folder = self.home / "Documents"
-        source = folder / "lake.jpg"
-        source.touch()
-        self.window.pages["Settings"].update(organizer_folder=folder)
         self.window.navigate("Home")
         self.wait(lambda: self.window.job is None)
-        home = self.window.pages["Home"]
-        self.assertIn("Documents", home.description.get_text())
-        self.click(home, "Preview moves")
+        self.assertNotIn("All Tools", self.window.pages)
+        self.assertEqual(set(self.window.rows.keys()), {"Home", "Recent Files", "Activity", "Settings"})
+        self.assertEqual(set(self.window.tool_group_rows.keys()),
+                         {"Organizer", "Archives", "Documents", "Images", "Media",
+                          "Dev Tools", "File Inspector", "Quick Notes", "Services"})
+        self.assertFalse(self.window.back_btn.get_visible())
+
+        self.window.activate_action("win.page2", None)
         self.wait(lambda: self.window.job is None)
         self.assertEqual(self.window.stack.get_visible_child_name(), "Organizer")
-        page = self.window.pages["Organizer"]
-        self.assertIn("~/Pictures/Photos/lake.jpg", self.page_text(page.results))
-        self.assertTrue(source.exists())
+        self.assertTrue(self.window.back_btn.get_visible())
+
+        self.window.activate_action("win.home_back", None)
+        self.wait(lambda: self.window.job is None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Home")
+        self.assertFalse(self.window.back_btn.get_visible())
+
         self.window.activate_action("win.page4", None)
         self.assertEqual(self.window.stack.get_visible_child_name(), "Storage")
+        self.assertFalse(self.window.back_btn.get_visible())
         self.window.rows["Settings"].activate()
         self.assertEqual(self.window.stack.get_visible_child_name(), "Settings")
         self.assertIsNone(self.window.nav.get_selected_row())
-        self.window.rows["Backup"].activate()
+        self.window.activate_action("win.page5", None)
         self.assertEqual(self.window.stack.get_visible_child_name(), "Backup")
         self.assertIsNone(self.window.footer.get_selected_row())
         self.assertTrue(self.window.toggle.get_active())
         self.window.toggle_sidebar()
         self.assertFalse(self.window.split.get_show_sidebar())
+
+        from ame_toolkit.settings import load
+        before = load().appearance
+        self.window.toggle_theme()
+        self.assertNotEqual(load().appearance, before)
 
     def test_storage_inspect_reveals_results_without_restarting_scan(self):
         (self.downloads / "report.txt").write_text("test")
@@ -508,3 +518,228 @@ class WindowTests(TemporaryHome):
         self.assertFalse(self.window.stack.get_transition_running())
         self.assertFalse(self.window.content_view.get_reveal_bottom_bars())
         self.assertFalse(self.window.spinner.get_spinning())
+
+    def test_command_palette_and_all_tools_pinning(self):
+        from gi.repository import Gtk
+
+        self.window.activate_action("win.palette", None)
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dialog = self.window.get_visible_dialog()
+        search = next(self.widgets(dialog, Gtk.SearchEntry))
+        search.set_text("jwt")
+        self.wait(lambda: True)
+        search.emit("activate")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Dev Tools")
+        self.assertTrue(self.window.back_btn.get_visible())
+
+        expected_tabs = {
+            "Archives": ["Inspect & Extract", "Create"],
+            "Documents": ["Merge", "Compress", "Images → PDF", "Extract text",
+                          "Office", "Split & Rotate", "PDF → Images", "Protect"],
+            "Images": ["Convert", "Resize", "Strip EXIF"],
+            "Media": ["Extract Audio", "Trim & Compress", "Video → GIF"],
+            "Dev Tools": ["Hash", "Format", "Encode", "Diff", "Generate", "CSV", "Regex", "Text"],
+            "File Inspector": ["Magic Bytes", "Verify SHA256SUMS"],
+        }
+        for name, expected in expected_tabs.items():
+            self.window.navigate(name)
+            self.wait(lambda: self.window.job is None)
+            self.assertEqual(self.window.stack.get_visible_child_name(), name)
+            self.assertTrue(self.window.back_btn.get_visible())
+            page = self.window.pages[name]
+            tab_labels = [
+                b.get_label() for b in self.widgets(page, Gtk.ToggleButton)
+                if b.has_css_class("tab-pill")
+            ]
+            self.assertEqual(tab_labels, expected)
+
+        self.window.navigate("Home")
+        self.wait(lambda: self.window.job is None)
+        home = self.window.pages["Home"]
+        compress_chip = next(
+            b for b in self.widgets(home.quick_grid, Gtk.Button)
+            if b.get_tooltip_text() == "Compress PDF"
+        )
+        compress_chip.emit("clicked")
+        self.wait(lambda: self.window.job is None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Documents")
+        self.assertEqual(self.window.pages["Documents"].views.get_visible_child_name(), "compress")
+
+        self.window.navigate("Home")
+        self.wait(lambda: self.window.job is None)
+        fmt_chip = next(
+            b for b in self.widgets(home.quick_grid, Gtk.Button)
+            if b.get_tooltip_text() == "JSON / TOML"
+        )
+        fmt_chip.emit("clicked")
+        self.wait(lambda: self.window.job is None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Dev Tools")
+        self.assertEqual(self.window.pages["Dev Tools"].views.get_visible_child_name(), "format")
+
+        pdf = self.home / "doc.pdf"
+        pdf.write_bytes(b"%PDF")
+        png = self.home / "photo.png"
+        png.write_bytes(b"PNG")
+        js = self.home / "data.json"
+        js.write_text("{}")
+        folder = self.home / "sub"
+        folder.mkdir()
+        misc = self.home / "notes.bin"
+        misc.write_bytes(b"123")
+        self.assertIn("Compress PDF", [a[0] for a in self.window.drop_actions_for(pdf)])
+        self.assertIn("Strip EXIF", [a[0] for a in self.window.drop_actions_for(png)])
+        self.assertIn("Format / Validate in Dev Tools", [a[0] for a in self.window.drop_actions_for(js)])
+        self.assertIn("Organize Files", [a[0] for a in self.window.drop_actions_for(folder)])
+        self.assertIn("Verify SHA-256 Hash in Dev Tools", [a[0] for a in self.window.drop_actions_for(misc)])
+
+    def test_notes_tag_filtering(self):
+        from ame_toolkit.core.workspace import save_note
+        from gi.repository import Gtk
+
+        save_note("Prompt notes #prompt #ai")
+        save_note("Resume checklist #job")
+        self.window.navigate("Quick Notes")
+        self.wait(lambda: self.window.job is None)
+        page = self.window.pages["Quick Notes"]
+        text = self.page_text(page.results)
+        self.assertIn("Prompt notes", text)
+        self.assertIn("Resume checklist", text)
+        tag_btn = next(
+            b for b in self.widgets(page, Gtk.ToggleButton) if b.get_label() == "#job"
+        )
+        tag_btn.set_active(True)
+        filtered = self.page_text(page.results)
+        self.assertIn("Resume checklist", filtered)
+        self.assertNotIn("Prompt notes", filtered)
+        self.assertIs(page._tag_buttons["job"], tag_btn)
+        tag_btn.set_active(False)
+        self.assertIn("Prompt notes", self.page_text(page.results))
+        self.assertIs(page._tag_buttons["job"], tag_btn)
+
+        export_path = self.home / "notes-export.md"
+        class FakeFile:
+            def get_path(self):
+                return str(export_path)
+        def fake_save(dialog, _win, _cancel, callback):
+            callback(dialog, None)
+        with patch.object(Gtk.FileDialog, "save", fake_save), \
+                patch.object(Gtk.FileDialog, "save_finish", return_value=FakeFile()):
+            page.export_markdown()
+        self.assertIn("Resume checklist", export_path.read_text(encoding="utf-8"))
+
+    def test_devtools_tabs_paste_and_toml(self):
+        from gi.repository import Gtk
+
+        self.window.navigate("Dev Tools")
+        self.wait(lambda: self.window.job is None)
+        page = self.window.pages["Dev Tools"]
+        for tab in ("hash", "format", "encode", "diff", "generate"):
+            page.views.set_visible_child_name(tab)
+            self.assertEqual(page.views.get_visible_child_name(), tab)
+        self.assertFalse(any(
+            w.has_css_class("storage-switcher") for w in self.widgets(page, Gtk.StackSwitcher)
+        ))
+        labels = [b.get_label().replace("_", "") for b in self.widgets(page, Gtk.Button) if b.get_label()]
+        self.assertIn("Paste", labels)
+        self.assertIn("Paste before", labels)
+        self.assertIn("Paste after", labels)
+        page._fmt_input.get_buffer().set_text('name = "ame"\n')
+        page._validate_toml()
+        self.assertIn("Valid TOML", page._fmt_status.get_text())
+        self.assertIn('"name": "ame"', page._fmt_output.get_buffer().get_text(
+            page._fmt_output.get_buffer().get_start_iter(),
+            page._fmt_output.get_buffer().get_end_iter(),
+            True,
+        ))
+
+    def test_projects_terminal_and_copy_actions(self):
+        from ame_toolkit.core.workspace import add_project
+
+        project = self.home / "repo"
+        project.mkdir()
+        add_project(project)
+        self.window.navigate("Projects")
+        self.wait(lambda: self.window.job is None)
+        page = self.window.pages["Projects"]
+        with patch("ame_toolkit.workspace.workspace.detect_terminal", return_value=["/usr/bin/kitty"]), \
+                patch("ame_toolkit.workspace.subprocess.Popen") as popen:
+            self.activate_row(page.results, "Open in Terminal")
+            popen.assert_called_once()
+            self.assertEqual(popen.call_args.kwargs["cwd"], project)
+        self.activate_row(page.results, "Copy path")
+        self.wait(lambda: True)
+
+    def test_documents_save_extracted_uses_cached_text(self):
+        page = self.window.pages["Documents"]
+        page._extract_source = self.home / "sample.pdf"
+        page._extracted_text = "cached output"
+        out = self.home / "saved.txt"
+        with patch("ame_toolkit.media_ui.extract_text") as extract_mock, \
+                patch("ame_toolkit.media_ui._save_file", side_effect=lambda _w, _t, _n, _fn, _p, cb: cb(out)):
+            page._save_extracted()
+            self.wait(lambda: self.window.job is None)
+            extract_mock.assert_not_called()
+        self.assertEqual(out.read_text(encoding="utf-8"), "cached output")
+
+    def test_milestone4_pages_and_drop_routes(self):
+        from pathlib import Path
+
+        for name in ("Archives", "File Inspector", "Media"):
+            self.window.navigate(name)
+            self.wait(lambda: self.window.job is None)
+            self.assertEqual(self.window.stack.get_visible_child_name(), name)
+
+        zip_actions = [a[0] for a in self.window.drop_actions_for(Path("/tmp/a.zip"))]
+        self.assertIn("Inspect Archive", zip_actions)
+        docx_actions = [a[0] for a in self.window.drop_actions_for(Path("/tmp/a.docx"))]
+        self.assertIn("Convert to PDF", docx_actions)
+        mp4_actions = [a[0] for a in self.window.drop_actions_for(Path("/tmp/a.mp4"))]
+        self.assertIn("Extract Audio", mp4_actions)
+        csv_actions = [a[0] for a in self.window.drop_actions_for(Path("/tmp/a.csv"))]
+        self.assertIn("Format / Validate in Dev Tools", csv_actions)
+
+        dev = self.window.pages["Dev Tools"]
+        for tab in ("csv", "regex", "text"):
+            dev.views.set_visible_child_name(tab)
+            self.assertEqual(dev.views.get_visible_child_name(), tab)
+        docs = self.window.pages["Documents"]
+        for tab in ("office", "split", "pdf_images", "protect"):
+            docs.views.set_visible_child_name(tab)
+            self.assertEqual(docs.views.get_visible_child_name(), tab)
+
+    def test_lazy_pages_theme_toggle_and_settings_backends(self):
+        from ame_toolkit.core.archives import ArchiveEntry, ArchiveInfo
+        from pathlib import Path
+
+        fresh = self.app.get_active_window()
+        self.assertEqual(set(fresh.pages.keys()), {"Home"})
+        self.assertNotIn("Documents", fresh.pages)
+        fresh.navigate("Documents")
+        self.wait(lambda: fresh.job is None)
+        self.assertIn("Documents", fresh.pages)
+
+        self.window.pages["Settings"].update(appearance="light")
+        self.assertTrue(self.window.has_css_class("theme-light"))
+        self.assertFalse(self.window.has_css_class("theme-dark"))
+        self.window.toggle_theme()
+        self.assertTrue(self.window.has_css_class("theme-dark"))
+        self.assertFalse(self.window.has_css_class("theme-light"))
+        self.window.toggle_theme()
+        self.assertTrue(self.window.has_css_class("theme-light"))
+
+        self.window.navigate("Settings")
+        self.wait(lambda: self.window.job is None)
+        settings_text = self.page_text(self.window.pages["Settings"])
+        self.assertIn("Installed backends & sandbox", settings_text)
+        self.assertIn("Bubblewrap sandbox (bwrap)", settings_text)
+
+        self.window.navigate("Archives")
+        self.wait(lambda: self.window.job is None)
+        arch = self.window.pages["Archives"]
+        many = tuple(ArchiveEntry(f"file_{i}.txt", 10, False) for i in range(600))
+        info = ArchiveInfo(Path("/tmp/big.zip"), "zip", 1000, 6000, 600, many)
+        with patch("ame_toolkit.workbench_ui.inspect_archive", return_value=info):
+            arch.load_archive(Path("/tmp/big.zip"))
+            self.wait(lambda: self.window.job is None)
+        self.assertIn("Showing first 500 of 600 entries", self.page_text(arch._extract_result))

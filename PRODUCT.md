@@ -4,12 +4,12 @@
 
 ## Platform
 
-Linux desktop, Python, GTK 4 and libadwaita.
+Linux desktop (`GTK 4 / libadwaita`) and display-free Python 3.11+ CLI (`ame`).
 
 ## Purpose and constraints
 
-Ame Toolkit lets people organize local files, monitor storage and back up folders offline. It works without an account. Users can inspect the proposed paths before committing changes. Preserve explicit confirmation, cancellation, undo where available, drive warnings and local history.
+Ame Toolkit `v2.0.0` is a fast, offline, privacy-first Linux workbench for organizing files, monitoring storage, making disconnect-safe backups, inspecting and extracting archives, processing PDFs/Office docs/images/media locally, inspecting file signatures/checksums, and running everyday developer utilities. It requires no account and performs zero uploads. Preserve explicit confirmation, cancellation, atomic non-overwriting output, undo where available, drive warnings, optional Bubblewrap sandboxing, and local history.
 
 ## Evidence and priorities
 
-README.md and GUIDE.md describe the shipped tools and shortcuts. The working assumption from plan.md is that organizing files, inspecting space and making backups are the primary tasks. Keep the other tools reachable with the keyboard and in narrow windows. Retain the existing mascot and system, light and dark appearances.
+`README.md` and `GUIDE.md` describe the shipped `v2.0.0` tools, shortcuts, CLI parity, and safety architecture. `Home` leads with the Ame Workbench Hero, Universal Drop router (`Ctrl+O`), 4x3 Quick actions grid, live storage meters, and local history with inline undo. All tools stay reachable via sidebar categories, `Ctrl+K` Quick Launch, and narrow-window reflow down to `300x340` while supporting both Paper Light and Ink Dark themes.

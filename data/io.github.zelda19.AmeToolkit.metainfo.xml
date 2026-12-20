@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.zelda19.AmeToolkit</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>LicenseRef-Unknown</project_license>
+  <project_license>MIT</project_license>
   <name>Ame Toolkit</name>
   <summary>Organize downloads, inspect storage and back up folders</summary>
   <developer id="io.github.zelda19">
@@ -22,6 +22,9 @@
   <provides><binary>ame</binary></provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="2.0.0" date="2026-12-20" type="stable">
+      <description><p>Full-bleed Neo-Brutalist Ame Workbench UI with Paper Light and Ink Dark themes, lazy page loading, Universal Drop routing, Ctrl+K quick launcher, Archive Extractor/Creator with Zip-Slip protection, Offline PDF and Office suite (merge, compress, split, rotate, Word to PDF, PDF to Word, protect/unlock), Image EXIF/resize/convert tools, optional FFmpeg Media tools, zero-dependency Dev Tools (hash, JSON/TOML/CSV, regex, JWT, Base64/URL, diff, text cleaner/case, generators), File Inspector (magic bytes and SHA256SUMS), and optional Bubblewrap subprocess sandboxing.</p></description>
+    </release>
     <release version="1.1.1" date="2026-12-20" type="stable">
       <description><p>Redesigned Home with a folder preview, grouped navigation, compact drive meters and clearer file destinations. Storage now separates connected drives from folder analysis.</p></description>
     </release>

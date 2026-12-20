@@ -1,7 +1,7 @@
 from dataclasses import replace
 from pathlib import Path
 
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 from . import __version__, settings
 from .core.activity import history
@@ -9,9 +9,10 @@ from .core.backup import destination_id
 from .core.inspect import disk, format_size, recent
 from .core.organizer import latest_batch
 from .core.storage import split_drives
+from .registry import TOOLS
 from .widgets import (
     Page,
-    art,
+    action_chip,
     actions,
     button,
     clear,
@@ -36,129 +37,344 @@ def _drive_button(text, action, tooltip):
     return widget
 
 
-def _folder_art():
+def _mascot_image(size=64):
     icon = "io.github.zelda19.AmeToolkit.png"
     locations = [Path(__file__).resolve().parents[2] / "data" / icon]
     locations.extend(Path(root) / "pixmaps" / icon for root in GLib.get_system_data_dirs())
     mascot = next((path for path in locations if path.is_file()), None)
-    scene = Gtk.Overlay(child=art("papers", 220, 144), valign=Gtk.Align.CENTER)
-    scene.set_halign(Gtk.Align.END)
     if mascot:
-        face = Gtk.Image(file=str(mascot), pixel_size=98, margin_top=2,
-                         valign=Gtk.Align.START, halign=Gtk.Align.CENTER)
-        scene.add_overlay(face)
-    scene.add_overlay(art("folder", 220, 144))
-    return scene
-
-
-def _shortcut(title, detail, image, action):
-    box = Gtk.Box(spacing=12)
-    box.append(art(image, 44))
-    text = vertical(3)
-    text.set_hexpand(True)
-    text.append(label(title, "heading"))
-    text.append(label(detail, "caption", "hint"))
-    box.append(text)
-    box.append(Gtk.Image(icon_name="go-next-symbolic", css_classes=["dim-label", "shortcut-arrow"]))
-    shortcut = Gtk.Button(child=box, css_classes=["card", "shortcut"], hexpand=True)
-    shortcut.connect("clicked", lambda _: action())
-    return shortcut
+        return Gtk.Image(file=str(mascot), pixel_size=size, valign=Gtk.Align.CENTER,
+                         css_classes=["hub-mascot"])
+    return Gtk.Image(icon_name="io.github.zelda19.AmeToolkit", pixel_size=size,
+                     valign=Gtk.Align.CENTER, css_classes=["hub-mascot"])
 
 
 class Home(Page):
     def __init__(self, window):
         super().__init__(window)
-        tools = vertical(12)
-        intro = Gtk.Box(spacing=8, css_classes=["overview"])
-        titles = vertical(6)
-        titles.set_valign(Gtk.Align.CENTER)
-        titles.set_hexpand(True)
-        titles.append(label("Organize files", "title-1"))
-        self.description = label("", "hint")
-        titles.append(self.description)
-        preview = button("_Preview moves", lambda: window.navigate("Organizer"), True)
-        preview.set_halign(Gtk.Align.START)
-        preview.set_margin_top(10)
-        titles.append(preview)
-        intro.append(titles)
-        scene = _folder_art()
-        intro.append(scene)
-        tools.append(intro)
-
-        links = Gtk.Box(spacing=12, homogeneous=True)
-        links.append(_shortcut("Inspect storage", "Find large files and folders", "drive",
-                               lambda: window.navigate("Storage")))
-        links.append(_shortcut("Back up a folder", "Create a dated copy", "backup",
-                               lambda: window.navigate("Backup")))
-        tools.append(links)
-        self.body.append(tools)
-        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 560sp"))
-        narrow.add_setter(window.split, "collapsed", True)
-        narrow.add_setter(links, "orientation", Gtk.Orientation.VERTICAL)
-        narrow.add_setter(scene, "visible", False)
-        window.add_breakpoint(narrow)
-
-        refresh = Gtk.Button(icon_name="view-refresh-symbolic", css_classes=["flat"],
-                             tooltip_text="Refresh storage")
-        refresh.update_property([Gtk.AccessibleProperty.LABEL], ["Refresh storage"])
-        refresh.connect("clicked", lambda _: window.drive_monitor.refresh())
-        storage = vertical(8)
-        storage.append(section("Storage", refresh))
-        self.storage_box = vertical(0)
-        storage.append(self.storage_box)
-        self.body.append(storage)
-        self.body.append(self.results)
+        self.body.set_spacing(18)
+        self.body.set_margin_top(16)
+        self.body.set_margin_bottom(18)
         self._loaded_drives = False
 
+        self.hero = Gtk.Box(spacing=32, homogeneous=False)
+        hero_left = vertical(8)
+        hero_left.set_hexpand(True)
+        hero_left.set_valign(Gtk.Align.CENTER)
+
+        kicker_row = Adw.WrapBox(child_spacing=8, line_spacing=4)
+        kicker_row.append(Gtk.Label(label="● AME TOOLKIT · LINUX", css_classes=["kicker"], xalign=0))
+        kicker_row.append(Gtk.Label(label="OFFLINE · ZERO UPLOAD", css_classes=["amber-pill"]))
+        hero_left.append(kicker_row)
+
+        headline_box = vertical(2)
+        for line in ("YOUR FILES.", "YOUR DRIVES."):
+            lbl = Gtk.Label(label=line, xalign=0, css_classes=["hero-headline"])
+            headline_box.append(lbl)
+        accent_line = Gtk.Label(label="ZERO CLOUD.", xalign=0, css_classes=["hero-headline-accent"])
+        accent_line.set_halign(Gtk.Align.START)
+        headline_box.append(accent_line)
+        hero_left.append(headline_box)
+
+        sub = label(
+            "Organize, convert, extract, inspect, and back up. Fast native tools that never leave your machine.",
+            "hero-sub",
+        )
+        sub.set_margin_top(2)
+        hero_left.append(sub)
+
+        cta_row = Adw.WrapBox(child_spacing=10, line_spacing=8)
+        cta_row.set_margin_top(6)
+        find_box = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        find_box.append(Gtk.Image(icon_name="system-search-symbolic", pixel_size=15))
+        find_box.append(Gtk.Label(label="Find a tool"))
+        find_box.append(Gtk.Label(label="Ctrl K", css_classes=["kbd-cap"]))
+        find_btn = Gtk.Button(child=find_box, css_classes=["wb-btn-amber"])
+        find_btn.connect("clicked", lambda _: window.open_palette())
+        cta_row.append(find_btn)
+
+        org_btn = Gtk.Button(label="Organize Downloads", css_classes=["wb-btn-outline"])
+        org_btn.connect("clicked", lambda _: window.navigate("Organizer"))
+        cta_row.append(org_btn)
+        hero_left.append(cta_row)
+        self.hero.append(hero_left)
+
+        drop_card = vertical(0)
+        drop_card.add_css_class("drop-card")
+        drop_card.set_valign(Gtk.Align.CENTER)
+        drop_card.set_hexpand(True)
+        drop_card.set_size_request(320, -1)
+
+        drop_top = vertical(10)
+        drop_top.add_css_class("drop-card-top")
+
+        drop_head = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        drop_head_text = vertical(3)
+        drop_head_text.set_hexpand(True)
+        drop_meta = Adw.WrapBox(child_spacing=6, line_spacing=4)
+        drop_meta.append(Gtk.Label(label="UNIVERSAL DROP", css_classes=["drop-kicker"]))
+        drop_meta.append(Gtk.Label(label="ZERO UPLOAD", css_classes=["drop-zero-pill"]))
+        drop_head_text.append(drop_meta)
+        drop_head_text.append(Gtk.Label(label="Drop anything", xalign=0, css_classes=["drop-title"]))
+        drop_head.append(drop_head_text)
+        self.mascot = _mascot_image(44)
+        drop_head.append(self.mascot)
+        drop_top.append(drop_head)
+
+        drop_desc = Gtk.Label(
+            label="We’ll detect the file type and suggest the right tools instantly.",
+            xalign=0,
+            wrap=True,
+            css_classes=["drop-desc"],
+        )
+        drop_top.append(drop_desc)
+
+        fmts = Adw.WrapBox(child_spacing=5, line_spacing=5)
+        for fmt in ("PDF", "DOCX", "Image", "ZIP/7z", "Video", "JSON", "Folder", "Any file"):
+            fmts.append(Gtk.Label(label=fmt, css_classes=["drop-fmt-chip"]))
+        drop_top.append(fmts)
+
+        drop_actions = Adw.WrapBox(child_spacing=10, line_spacing=6)
+        drop_actions.set_margin_top(2)
+        choose_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        choose_box.append(Gtk.Label(label="↑"))
+        choose_box.append(Gtk.Label(label="Choose file"))
+        choose_btn = Gtk.Button(child=choose_box, css_classes=["drop-choose-btn"])
+        choose_btn.connect("clicked", lambda _: window.open_file_dialog())
+        drop_actions.append(choose_btn)
+        hint_lbl = Gtk.Label(label="Drop a file or press Ctrl+O", css_classes=["drop-hint-inline"])
+        hint_lbl.set_valign(Gtk.Align.CENTER)
+        drop_actions.append(hint_lbl)
+        drop_top.append(drop_actions)
+        drop_card.append(drop_top)
+
+        stats = Gtk.Box(homogeneous=True, css_classes=["drop-stats"])
+        tool_count = sum(1 for t in TOOLS if t.id != "Settings")
+        self.stat_tools = self._stat_cell("TOOLS", str(tool_count), bordered=False)
+        self.stat_drives = self._stat_cell("DRIVES", "0", bordered=True)
+        self.stat_uploads = self._stat_cell("UPLOADS", "0", bordered=True)
+        stats.append(self.stat_tools[0])
+        stats.append(self.stat_drives[0])
+        stats.append(self.stat_uploads[0])
+        drop_card.append(stats)
+
+        drop_target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        drop_target.connect("enter", lambda *_: (drop_card.add_css_class("drop-hover"), Gdk.DragAction.COPY)[1])
+        drop_target.connect("leave", lambda *_: drop_card.remove_css_class("drop-hover"))
+        def on_drop(_target, value, _x, _y):
+            drop_card.remove_css_class("drop-hover")
+            if isinstance(value, Gdk.FileList):
+                files = value.get_files()
+                if files and (path := files[0].get_path()):
+                    self.window.route_dropped_path(Path(path))
+                    return True
+            return False
+        drop_target.connect("drop", on_drop)
+        drop_card.add_controller(drop_target)
+
+        self.hero.append(drop_card)
+        self.body.append(self.hero)
+
+        quick_sec = vertical(8)
+        quick_head = vertical(1)
+        quick_head.append(Gtk.Label(label="POPULAR", xalign=0, css_classes=["kicker"]))
+        quick_head.append(Gtk.Label(label="Quick actions", xalign=0, css_classes=["title-3"]))
+        quick_sec.append(quick_head)
+
+        self.quick_grid = Gtk.FlowBox(
+            max_children_per_line=4,
+            min_children_per_line=1,
+            homogeneous=True,
+            selection_mode=Gtk.SelectionMode.NONE,
+            column_spacing=12,
+            row_spacing=12,
+        )
+        quick_actions = (
+            ("Organize Downloads", "Sort by type", "folder-download-symbolic", "files",
+             lambda: window.navigate("Organizer")),
+            ("Extract Archive", "ZIP, 7z, tar.zst", "package-x-generic-symbolic", "archives",
+             lambda: window.navigate_tab("Archives", "extract")),
+            ("Word ↔ PDF", "Convert Office docs", "x-office-document-symbolic", "docs",
+             lambda: window.navigate_tab("Documents", "office")),
+            ("Merge PDF", "Combine PDF files", "x-office-document-symbolic", "docs",
+             lambda: window.navigate_tab("Documents", "merge")),
+            ("Compress PDF", "Shrink file size", "x-office-document-symbolic", "docs",
+             lambda: window.navigate_tab("Documents", "compress")),
+            ("Strip EXIF", "Remove metadata", "image-x-generic-symbolic", "images",
+             lambda: window.navigate_tab("Images", "strip")),
+            ("Resize Images", "Scale dimensions", "image-x-generic-symbolic", "images",
+             lambda: window.navigate_tab("Images", "resize")),
+            ("Video → Audio", "Extract MP3 or WAV", "audio-x-generic-symbolic", "media",
+             lambda: window.navigate_tab("Media", "audio")),
+            ("JSON / TOML", "Format & validate", "utilities-terminal-symbolic", "dev",
+             lambda: window.navigate_tab("Dev Tools", "format")),
+            ("SHA-256 Hash", "Verify checksums", "security-high-symbolic", "dev",
+             lambda: window.navigate_tab("Dev Tools", "hash")),
+            ("File Inspector", "Magic bytes & sums", "security-high-symbolic", "inspector",
+             lambda: window.navigate("File Inspector")),
+            ("Quick Notes", "Tagged local notes", "document-edit-symbolic", "workspace",
+             lambda: window.navigate("Quick Notes")),
+        )
+        for title, subtitle, icon, tone, cb in quick_actions:
+            self.quick_grid.append(action_chip(title, icon, tone, cb, subtitle=subtitle))
+        quick_sec.append(self.quick_grid)
+        self.body.append(quick_sec)
+
+        self.bottom_split = Gtk.Box(spacing=14, homogeneous=True)
+
+        storage_panel = vertical(10)
+        storage_panel.add_css_class("wb-panel")
+        st_head = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        st_titles = vertical(1)
+        st_titles.set_hexpand(True)
+        st_titles.append(Gtk.Label(label="LIVE STORAGE", xalign=0, css_classes=["kicker"]))
+        st_titles.append(Gtk.Label(label="Drives", xalign=0, css_classes=["title-3"]))
+        st_head.append(st_titles)
+        refresh = Gtk.Button(icon_name="view-refresh-symbolic", css_classes=["flat", "circular"],
+                             valign=Gtk.Align.CENTER, tooltip_text="Refresh storage")
+        refresh.update_property([Gtk.AccessibleProperty.LABEL], ["Refresh storage"])
+        refresh.connect("clicked", lambda _: window.drive_monitor.refresh())
+        st_head.append(refresh)
+        storage_panel.append(st_head)
+        self.drive_strip = vertical(6)
+        storage_panel.append(self.drive_strip)
+        self.bottom_split.append(storage_panel)
+
+        hist_panel = vertical(10)
+        hist_panel.add_css_class("wb-panel")
+        hi_head = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        hi_titles = vertical(1)
+        hi_titles.set_hexpand(True)
+        hi_titles.append(Gtk.Label(label="LOCAL HISTORY", xalign=0, css_classes=["kicker"]))
+        hi_titles.append(Gtk.Label(label="Recent activity", xalign=0, css_classes=["title-3"]))
+        hi_head.append(hi_titles)
+        view_all = button("View all", lambda: window.navigate("Activity"))
+        view_all.add_css_class("flat")
+        hi_head.append(view_all)
+        hist_panel.append(hi_head)
+        self.activity_box = vertical(8)
+        hist_panel.append(self.activity_box)
+        self.bottom_split.append(hist_panel)
+
+        self.body.append(self.bottom_split)
+
+        bp_mid = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 780sp"))
+        bp_mid.add_setter(self.hero, "orientation", Gtk.Orientation.VERTICAL)
+        bp_mid.add_setter(self.quick_grid, "max-children-per-line", 2)
+        window.add_breakpoint(bp_mid)
+
+        bp_bot = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 700sp"))
+        bp_bot.add_setter(self.bottom_split, "orientation", Gtk.Orientation.VERTICAL)
+        bp_bot.add_setter(self.bottom_split, "homogeneous", False)
+        window.add_breakpoint(bp_bot)
+
+        bp_narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 560sp"))
+        bp_narrow.add_setter(window.split, "collapsed", True)
+        bp_narrow.add_setter(self.quick_grid, "max-children-per-line", 1)
+        bp_narrow.add_setter(self.mascot, "visible", False)
+        window.add_breakpoint(bp_narrow)
+
+    def _stat_cell(self, name, value, *, bordered):
+        cell = vertical(2)
+        cell.add_css_class("drop-stat-cell")
+        if bordered:
+            cell.add_css_class("bordered")
+        lbl = Gtk.Label(label=name, xalign=0, css_classes=["drop-stat-label"])
+        val = Gtk.Label(label=value, xalign=0, css_classes=["drop-stat-val", "capacity"])
+        cell.append(lbl)
+        cell.append(val)
+        return cell, val
+
+    def refresh_pinned(self):
+        pass
+
     def enter(self):
-        folder = self.window.pages["Organizer"].folder
-        self.description.set_text(f"Sort files from {folder.name or folder} by type.")
-        self.description.set_tooltip_text(str(folder))
         if self._loaded_drives or self.window.drives:
             self.set_drives(self.window.drives)
         else:
-            clear(self.storage_box)
-            self.storage_box.append(label("Checking storage…", "hint"))
+            clear(self.drive_strip)
+            self.drive_strip.append(label("Checking storage…", "hint", "caption"))
         self.window.drive_monitor.refresh()
-        self.window.work("Checking activity", lambda job: (latest_batch(), history(1, "backup", job)), self.show_overview)
+        self.window.work(
+            "Checking activity",
+            lambda job: (latest_batch(), history(1, "backup", job)),
+            self.show_overview,
+        )
 
     def set_drives(self, drives):
         self._loaded_drives = True
-        clear(self.storage_box)
+        self.stat_drives[1].set_text(str(len(drives)))
+        clear(self.drive_strip)
         if not drives:
-            self.storage_box.append(label("No storage devices detected. Try refreshing.", "hint"))
+            self.drive_strip.append(label("No storage devices detected.", "hint", "caption"))
             return
         internal, external = split_drives(drives)
-        rows = group()
-        rows.add_css_class("drive-list")
         for drive in (*internal, *external):
-            rows.append(Gtk.ListBoxRow(child=drive_card(drive, compact=True), activatable=False))
-        if not external:
-            rows.append(Gtk.ListBoxRow(child=empty_external_card(compact=True), activatable=False))
-        self.storage_box.append(rows)
+            content = vertical(4)
+            top = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+            top.append(Gtk.Label(label=drive.name, xalign=0, hexpand=True, css_classes=["heading"]))
+            if drive.warning == "critical":
+                top.append(Gtk.Label(label="CRIT", css_classes=["warn-chip", "critical"]))
+            elif drive.warning == "low":
+                top.append(Gtk.Label(label="LOW", css_classes=["warn-chip", "low"]))
+            if drive.accessible and drive.total and drive.available is not None:
+                pct = min(max(drive.used / drive.total, 0.0), 1.0) if drive.used is not None else 0.0
+                top.append(Gtk.Label(
+                    label=f"{format_size(drive.available)} free · {pct:.0%}",
+                    css_classes=["caption", "capacity", "hint"],
+                ))
+            elif drive.status == "unmounted":
+                top.append(Gtk.Label(label="Unmounted", css_classes=["caption", "hint"]))
+            content.append(top)
+
+            if drive.accessible and drive.total and drive.used is not None:
+                fraction = min(max(drive.used / drive.total, 0.0), 1.0)
+                bar = Gtk.ProgressBar(fraction=fraction, css_classes=["drive-pill-meter"])
+                if drive.warning in ("low", "critical"):
+                    bar.add_css_class(drive.warning)
+                bar.update_property([Gtk.AccessibleProperty.LABEL], [f"{drive.name} storage usage"])
+                content.append(bar)
+
+            btn = Gtk.Button(child=content, css_classes=["drive-row-btn"],
+                             tooltip_text=f"Inspect {drive.name} in Storage")
+            btn.connect("clicked", lambda _: self.window.navigate("Storage"))
+            self.drive_strip.append(btn)
 
     def show_overview(self, data):
         batch, events = data
-        clear(self.results)
-        view = button("View all", lambda: self.window.navigate("Activity"))
-        view.add_css_class("flat")
-        self.results.append(section("Recent activity", view))
-        rows = []
-        if events:
-            event = events[0]
-            rows.append(row(f"Latest backup · {event.status}", f"{event.date}  ·  {event.summary}",
-                            "drive-removable-media-symbolic", lambda: self.window.navigate("Activity")))
+        clear(self.activity_box)
         if batch:
             counts = [f"{n} {state}" for state, n in (
                 ("moved", batch.moved), ("pending", batch.pending), ("undone", batch.undone),
                 ("failed", batch.failed)) if n]
-            rows.append(row("Latest file batch", " · ".join(counts),
-                            "document-open-recent-symbolic", lambda: self.window.navigate("Activity")))
-        if rows:
-            self.results.append(group(*rows))
-        else:
-            view.set_visible(False)
-            self.results.append(label("Moves, renames and backups will appear here.", "hint"))
+            b_row = row(
+                "Latest file batch",
+                " · ".join(counts) if counts else "No entries",
+                "document-open-recent-symbolic",
+                lambda: self.window.navigate("Activity"),
+            )
+            if batch.moved > 0 and batch.undone < batch.moved:
+                undo_btn = Gtk.Button(label="Undo", css_classes=["wb-btn-outline"], valign=Gtk.Align.CENTER)
+                undo_btn.connect("clicked", lambda _: (
+                    self.window.navigate("Organizer"),
+                    self.window.pages["Organizer"].undo(),
+                ))
+                b_row.add_suffix(undo_btn)
+            self.activity_box.append(group(b_row))
+        if events:
+            event = events[0]
+            e_row = row(
+                f"Backup · {event.status}",
+                f"{event.date} · {event.summary}",
+                "drive-removable-media-symbolic",
+                lambda: self.window.navigate("Activity"),
+            )
+            self.activity_box.append(group(e_row))
+        if not batch and not events:
+            self.activity_box.append(label(
+                "Moves, renames, and backups stay in local history on this machine.",
+                "hint",
+            ))
 
 
 class Recent(Page):
@@ -331,11 +547,57 @@ class Preferences(Page):
         self.body.append(group(self.appearance))
         self.body.append(label("Changes are saved on this computer. Moves, renames and backups always need confirmation.",
                                "hint"))
+        self.backends_box = vertical(0)
+        refresh_backends = button("_Refresh status", lambda: self.refresh_backends(refresh=True))
+        refresh_backends.add_css_class("flat")
+        self.body.append(section("Installed backends & sandbox", refresh_backends))
+        self.body.append(self.backends_box)
+        self.refresh_backends(refresh=False)
         self.body.append(group(row("About Ame Toolkit", f"Version {__version__}", "io.github.zelda19.AmeToolkit",
                                    self.about)))
         self.schemes = ("system", "light", "dark")
         self.refresh()
         self.appearance.connect("notify::selected", self.appearance_changed)
+
+    def refresh_backends(self, *, refresh: bool = False):
+        import shutil
+        from .core.imagetools import check_image_tools
+        from .core.pdftools import check_pdf_tools
+        from .core.sandbox import is_bwrap_available, reset_sandbox_cache
+
+        if refresh:
+            reset_sandbox_cache()
+        pdf_tools = check_pdf_tools(refresh=refresh)
+        items = (
+            ("Bubblewrap sandbox (bwrap)", is_bwrap_available(), "bubblewrap"),
+            ("LibreOffice (soffice)", pdf_tools["soffice"], "libreoffice-fresh"),
+            ("Ghostscript (gs)", pdf_tools["gs"], "ghostscript"),
+            (
+                "Poppler (pdfunite/pdftotext/pdftoppm/pdfimages)",
+                all(pdf_tools[k] for k in ("pdfunite", "pdftotext", "pdftoppm", "pdfimages")),
+                "poppler",
+            ),
+            ("FFmpeg", shutil.which("ffmpeg") is not None, "ffmpeg"),
+            (
+                "Archive tools (bsdtar/7z/unrar/zstd)",
+                any(shutil.which(k) is not None for k in ("bsdtar", "7z", "unrar", "zstd")),
+                "libarchive p7zip unrar zstd",
+            ),
+            ("Pillow", check_image_tools(), "python-pillow"),
+            ("qpdf", pdf_tools["qpdf"], "qpdf"),
+            ("pdf2docx", pdf_tools["pdf2docx"], "python-pdf2docx (AUR / pip)"),
+        )
+        clear(self.backends_box)
+        rows = []
+        for title, available, pkg in items:
+            status = "Available" if available else f"Missing (install: {pkg})"
+            item = row(title, status)
+            item.add_prefix(Gtk.Image(
+                icon_name="object-select-symbolic" if available else "dialog-warning-symbolic",
+                css_classes=["success" if available else "warning"],
+            ))
+            rows.append(item)
+        self.backends_box.append(group(*rows))
 
     def about(self):
         dialog = Adw.AboutDialog(application_name="Ame Toolkit",
@@ -372,9 +634,9 @@ class Preferences(Page):
         else:
             self.window.settings = prefs
             self.window.apply_appearance()
-            if "organizer_folder" in changes:
+            if "organizer_folder" in changes and "Organizer" in self.window.pages:
                 self.window.pages["Organizer"].folder = prefs.organizer_folder or Path.home() / "Downloads"
-            if "backup_destination" in changes:
+            if "backup_destination" in changes and "Backup" in self.window.pages:
                 self.window.pages["Backup"].set_destination(prefs.backup_destination, prefs.backup_destination_id)
             self.window.toast("Preferences saved.")
         self.refresh()

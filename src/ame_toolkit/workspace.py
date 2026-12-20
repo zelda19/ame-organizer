@@ -1,23 +1,32 @@
+from pathlib import Path
 import sqlite3
+import subprocess
 
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, GLib, Gtk
 
 from .core import workspace
-from .widgets import Page, button, clear, empty_state, folder_row, group, label, listing, row
+from .widgets import Page, actions, button, clear, copy_text as _copy, empty_state, folder_row, group, listing, row
 
 
 class Notes(Page):
     def __init__(self, window):
         super().__init__(window)
         self.items = ()
+        self.active_tag = None
+        self._tag_buttons = {}
+        self._updating_tags = False
         self.search = Gtk.SearchEntry(placeholder_text="Search notes")
         self.search.connect("search-changed", lambda *_: self.display())
-        self.heading("Saved notes", action=button("_New note", self.edit, True))
+        self.export_btn = button("_Export Markdown…", self.export_markdown)
+        self.heading("Saved notes", action=actions(self.export_btn, button("_New note", self.edit, True)))
         bar = Gtk.Box(spacing=8)
         self.search.set_hexpand(True)
         bar.append(self.search)
         bar.append(button("_Refresh", self.enter))
         self.body.append(bar)
+        self.tag_bar = Adw.WrapBox(child_spacing=6, line_spacing=6)
+        self.tag_bar.set_visible(False)
+        self.body.append(self.tag_bar)
         self.body.append(self.results)
 
     def enter(self):
@@ -25,20 +34,95 @@ class Notes(Page):
 
     def received(self, items):
         self.items = items
+        tags = workspace.all_tags(items)
+        if self.active_tag and self.active_tag not in tags:
+            self.active_tag = None
+        self._render_tags(tags)
+        self.export_btn.set_sensitive(bool(items))
         self.display()
+
+    def _render_tags(self, tags):
+        self.tag_bar.set_visible(bool(tags))
+        self._updating_tags = True
+        try:
+            if tuple(self._tag_buttons) != tuple(tags):
+                clear(self.tag_bar)
+                self._tag_buttons = {}
+                for tag in tags:
+                    btn = Gtk.ToggleButton(label=f"#{tag}", active=(tag == self.active_tag))
+                    btn.connect("toggled", self._tag_toggled, tag)
+                    self._tag_buttons[tag] = btn
+                    self.tag_bar.append(btn)
+            else:
+                for tag, btn in self._tag_buttons.items():
+                    btn.set_active(tag == self.active_tag)
+        finally:
+            self._updating_tags = False
+
+    def _tag_toggled(self, btn, tag):
+        if self._updating_tags:
+            return
+        if btn.get_active():
+            self.active_tag = tag
+        elif self.active_tag == tag:
+            self.active_tag = None
+        else:
+            return
+        self._render_tags(workspace.all_tags(self.items))
+        self.display()
+
+    def _filtered(self):
+        term = self.search.get_text().strip().casefold()
+        matches = []
+        for item in self.items:
+            if term and term not in item.body.casefold():
+                continue
+            if self.active_tag and self.active_tag not in workspace.extract_tags(item.body):
+                continue
+            matches.append(item)
+        return tuple(matches)
 
     def display(self):
         clear(self.results)
-        term = self.search.get_text().strip().casefold()
-        matches = tuple(item for item in self.items if term in item.body.casefold())
+        term = self.search.get_text().strip()
+        matches = self._filtered()
         if matches:
             self.results.append(listing(matches, self.note_row))
-        elif term:
+        elif term or self.active_tag:
             self.results.append(empty_state("system-search-symbolic", "No matching notes",
-                                            "Try another phrase or clear the search."))
+                                            "Try another phrase or clear the search and tag filter."))
         else:
             self.results.append(empty_state("document-edit-symbolic", "No notes yet",
                                             "Create a note to save it on this computer."))
+
+    def export_markdown(self):
+        items = self._filtered()
+        if not items:
+            self.window.toast("No notes to export.")
+            return
+        dialog = Gtk.FileDialog(title="Export notes as Markdown", initial_name="ame-notes.md")
+
+        def selected(dialog, result):
+            try:
+                file = dialog.save_finish(result)
+            except GLib.Error as error:
+                if error.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self.window.toast("Export cancelled.")
+                else:
+                    self.window.error(str(error))
+                return
+            dest = file.get_path()
+            if dest is None:
+                self.window.error("Choose a local file path on this computer.")
+                return
+            try:
+                saved = workspace.export_notes_markdown(items, Path(dest))
+            except (OSError, ValueError) as error:
+                self.window.error(str(error))
+                return
+            self.window.toast(f"Exported {len(items)} note(s) to {saved.name}.")
+
+        dialog.save(self.window, None, selected)
 
     def note_row(self, note):
         lines = note.body.strip().splitlines()
@@ -133,12 +217,29 @@ class Projects(Page):
             return
         self.results.append(listing(paths, self.project_row))
 
+    def open_terminal(self, path):
+        if not path.is_dir():
+            self.window.error(f"Project folder not found: {path}")
+            return
+        cmd = workspace.detect_terminal()
+        if not cmd:
+            self.window.error("No supported terminal emulator found on PATH.")
+            return
+        try:
+            subprocess.Popen(cmd, cwd=path, start_new_session=True)
+        except OSError as error:
+            self.window.error(f"Could not launch terminal: {error}")
+
     def project_row(self, path):
         item = Adw.ExpanderRow(use_markup=False)
         item.set_title(path.name or str(path))
         item.set_subtitle(str(path))
         item.add_prefix(Gtk.Image(icon_name="folder-projects-symbolic", css_classes=["accent"]))
         item.add_row(row("Open folder", icon="folder-open-symbolic", action=lambda: self.open_file(path)))
+        item.add_row(row("Open in Terminal", icon="utilities-terminal-symbolic",
+                         action=lambda: self.open_terminal(path)))
+        item.add_row(row("Copy path", icon="edit-copy-symbolic",
+                         action=lambda: _copy(self.window, str(path))))
         status = row("Check Git status", "Branch and local changes", "view-refresh-symbolic")
         status.set_activatable(True)
 

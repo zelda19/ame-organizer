@@ -304,7 +304,275 @@ def rename_files(args):
     return report_write(result)
 
 
+def _read_password(args) -> str:
+    import getpass
+
+    if getattr(args, "password_stdin", False):
+        return sys.stdin.read().rstrip("\r\n")
+    return getpass.getpass("PDF password: ")
+
+
+def run_pdf(args):
+    from .core.inspect import format_size
+    from .core.pdftools import (
+        compress_pdf,
+        extract_pdf_images,
+        extract_text,
+        images_to_pdf,
+        merge_pdfs,
+        office_to_pdf,
+        pdf_to_images,
+        pdf_to_word,
+        protect_pdf,
+        rotate_pdf,
+        split_pdf,
+        unlock_pdf,
+    )
+
+    if args.pdf_cmd == "merge":
+        out = execute(lambda _, job: merge_pdfs(args.sources, args.output, job), None)
+        print(f"Merged {len(args.sources)} PDF(s) -> {out}")
+    elif args.pdf_cmd == "compress":
+        out, before, after = execute(
+            lambda _, job: compress_pdf(args.source, args.output, args.preset, job), None
+        )
+        print(f"Compressed {format_size(before)} -> {format_size(after)} ({out})")
+    elif args.pdf_cmd == "from-images":
+        out = execute(lambda _, job: images_to_pdf(args.sources, args.output, job), None)
+        print(f"Created PDF from {len(args.sources)} image(s) -> {out}")
+    elif args.pdf_cmd == "text":
+        text = execute(lambda _, job: extract_text(args.source, args.output, job), None)
+        if args.output:
+            print(f"Saved text -> {args.output}")
+        else:
+            print(text, end="" if text.endswith("\n") else "\n")
+    elif args.pdf_cmd == "from-office":
+        out = execute(lambda _, job: office_to_pdf(args.source, args.output, job), None)
+        print(f"Converted -> {out}")
+    elif args.pdf_cmd == "to-word":
+        out = execute(lambda _, job: pdf_to_word(args.source, args.output, job), None)
+        print(f"Converted -> {out}")
+    elif args.pdf_cmd == "split":
+        out = execute(lambda _, job: split_pdf(args.source, args.output, args.pages, job), None)
+        print(f"Split pages ({args.pages}) -> {out}")
+    elif args.pdf_cmd == "to-images":
+        outputs = execute(
+            lambda _, job: pdf_to_images(args.source, args.output_dir, fmt=args.format, dpi=args.dpi, job=job),
+            None,
+        )
+        for item in outputs:
+            print(item)
+    elif args.pdf_cmd == "extract-images":
+        outputs = execute(lambda _, job: extract_pdf_images(args.source, args.output_dir, job), None)
+        for item in outputs:
+            print(item)
+    elif args.pdf_cmd == "rotate":
+        out = execute(lambda _, job: rotate_pdf(args.source, args.output, args.degrees, job), None)
+        print(f"Rotated {args.degrees}° -> {out}")
+    elif args.pdf_cmd == "protect":
+        password = _read_password(args)
+        out = execute(lambda _, job: protect_pdf(args.source, args.output, password, job), None)
+        print(f"Protected -> {out}")
+    elif args.pdf_cmd == "unlock":
+        password = _read_password(args)
+        out = execute(lambda _, job: unlock_pdf(args.source, args.output, password, job), None)
+        print(f"Unlocked -> {out}")
+    return 0
+
+
+def run_archive(args):
+    from .core.archives import create_archive, extract_archive, inspect_archive
+    from .core.inspect import format_size
+
+    if args.archive_cmd == "list":
+        info = execute(lambda _, job: inspect_archive(args.archive, job), None)
+        print(f"{info.format} · {info.file_count} file(s) · {format_size(info.total_size)} uncompressed")
+        for entry in info.entries:
+            kind = "DIR" if entry.is_dir else format_size(entry.size)
+            print(f"{kind}\t{entry.name}")
+    elif args.archive_cmd == "extract":
+        dest, count = execute(
+            lambda _, job: extract_archive(args.archive, args.destination, subfolder=not args.no_subfolder, job=job),
+            None,
+        )
+        print(f"Extracted {count} file(s) -> {dest}")
+    elif args.archive_cmd == "create":
+        out = execute(
+            lambda _, job: create_archive(
+                args.sources, args.output, fmt=args.format, skip_dev_caches=args.skip_dev_caches, job=job,
+            ),
+            None,
+        )
+        print(f"Created archive -> {out}")
+    return 0
+
+
+def run_inspect(args):
+    from .core.fileinspect import inspect_file
+    from .core.inspect import format_size
+
+    info = execute(lambda _, job: inspect_file(args.file, job), None)
+    print(f"File: {info.path}")
+    print(f"Type: {info.detected_type} ({info.mime_type})")
+    print(f"Size: {format_size(info.size)} ({info.size} bytes)")
+    print(f"Permissions: {info.permissions}")
+    print(f"Modified: {info.modified}")
+    print(f"SHA-256: {info.sha256}")
+    if info.extension_mismatch and info.mismatch_note:
+        print(f"WARNING: {info.mismatch_note}", file=sys.stderr)
+    return 0
+
+
+def run_media(args):
+    from .core.inspect import format_size
+    from .core.mediatools import extract_audio, trim_or_compress_video, video_to_gif
+
+    if args.media_cmd == "audio":
+        out = execute(lambda _, job: extract_audio(args.source, args.output, fmt=args.format, job=job), None)
+        print(f"Extracted audio -> {out}")
+    elif args.media_cmd == "compress":
+        out, before, after = execute(
+            lambda _, job: trim_or_compress_video(
+                args.source, args.output, start=args.start, end=args.end, crf=args.crf, max_height=args.max_height, job=job,
+            ),
+            None,
+        )
+        print(f"Compressed {format_size(before)} -> {format_size(after)} ({out})")
+    elif args.media_cmd == "gif":
+        out = execute(
+            lambda _, job: video_to_gif(
+                args.source, args.output, start=args.start, duration=args.duration, fps=args.fps, width=args.width, job=job,
+            ),
+            None,
+        )
+        print(f"Exported GIF -> {out}")
+    return 0
+
+
+def run_regex(args):
+    from .core.devtools import test_regex
+
+    raw = sys.stdin.read() if args.file is None or str(args.file) == "-" else args.file.read_text(encoding="utf-8")
+    matches = test_regex(
+        args.pattern, raw, ignore_case=args.ignore_case, multiline=args.multiline, dotall=args.dotall,
+    )
+    if not matches:
+        print("No matches.")
+        return 1
+    for item in matches:
+        start, end = item["span"]
+        print(f"[{start}:{end}] {item['match']}")
+    return 0
+
+
+def run_text(args):
+    from .core.devtools import clean_text, convert_case
+
+    raw = sys.stdin.read() if args.file is None or str(args.file) == "-" else args.file.read_text(encoding="utf-8")
+    if args.text_cmd == "clean":
+        print(clean_text(
+            raw, trim=args.trim, drop_empty=args.drop_empty, dedupe=args.dedupe, sort_lines=args.sort,
+        ))
+    else:
+        print(convert_case(raw, args.style))
+    return 0
+
+
+def run_image(args):
+    from .core.imagetools import convert_images, resize_images, strip_exif
+
+    if args.image_cmd == "convert":
+        outputs = execute(
+            lambda _, job: convert_images(args.sources, args.output_dir, args.format, quality=args.quality, job=job),
+            None,
+        )
+    elif args.image_cmd == "resize":
+        outputs = execute(
+            lambda _, job: resize_images(
+                args.sources, args.output_dir, max_size=args.max_size,
+                width=args.width, height=args.height, quality=args.quality, job=job,
+            ),
+            None,
+        )
+    else:
+        outputs = execute(
+            lambda _, job: strip_exif(args.sources, args.output_dir, quality=args.quality, job=job),
+            None,
+        )
+    for out in outputs:
+        print(out)
+    return 0
+
+
+def run_hash(args):
+    from .core.devtools import hash_file, hash_text, verify_digest
+    from .core.fileinspect import verify_checksum_file
+
+    if args.verify_sums is not None:
+        entries = execute(lambda _, job: verify_checksum_file(args.verify_sums, args.base_dir, job), None)
+        failed = False
+        for entry in entries:
+            print(f"{entry.filename}: {entry.status.upper()}")
+            if entry.status != "ok":
+                failed = True
+        return 1 if failed else 0
+    if args.text is not None:
+        digest = hash_text(args.text, args.algo)
+    else:
+        digest = execute(lambda _, job: hash_file(args.file, args.algo, job), None)
+    print(digest)
+    if args.expect is not None:
+        matched = verify_digest(digest, args.expect)
+        print("Match" if matched else "Mismatch")
+        return 0 if matched else 1
+    return 0
+
+
+def run_fmt(args):
+    from .core.devtools import csv_to_json, format_json, json_to_csv, toml_to_json, validate_toml
+
+    raw = sys.stdin.read() if args.file is None or str(args.file) == "-" else args.file.read_text(encoding="utf-8")
+    if args.kind == "json":
+        print(format_json(raw, minify=args.minify))
+    elif args.kind == "csv2json":
+        print(csv_to_json(raw))
+    elif args.kind == "json2csv":
+        print(json_to_csv(raw), end="")
+    elif args.to_json:
+        print(toml_to_json(raw))
+    else:
+        validate_toml(raw)
+        print("Valid TOML.")
+    return 0
+
+
+def run_jwt(args):
+    import json
+    from .core.devtools import decode_jwt
+
+    header, payload = decode_jwt(args.token)
+    print("Header:")
+    print(json.dumps(header, indent=2))
+    print("Payload (not signature-verified):")
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def run_passgen(args):
+    from .core.devtools import generate_password, generate_token, generate_uuid
+
+    if args.uuid:
+        print(generate_uuid())
+    elif args.token is not None:
+        print(generate_token(args.token))
+    else:
+        print(generate_password(args.length, symbols=not args.no_symbols))
+    return 0
+
+
 def dispatch(parser, argv):
+    from .core.jobs import Cancelled
+
     args = parser.parse_args(argv)
     errors = (OSError, ValueError)
     if args.run in (organize, show_history, show_notes, show_projects):
@@ -315,7 +583,7 @@ def dispatch(parser, argv):
     except EOFError:
         print("\nCancelled. Nothing changed.")
         return 0
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, Cancelled):
         print("\nCancelled. Nothing changed.", file=sys.stderr)
         return 130
     except errors as error:
@@ -386,4 +654,181 @@ def main():
     rename.add_argument("--number", action="store_true", help="Number matching files in filename order")
     rename.add_argument("--apply", action="store_true", help="Apply all changes if no names conflict")
     rename.set_defaults(run=rename_files)
+
+    pdf = commands.add_parser("pdf", help="Offline PDF tools")
+    pdf_sub = pdf.add_subparsers(dest="pdf_cmd", required=True)
+    pdf_merge = pdf_sub.add_parser("merge", help="Merge two or more PDFs")
+    pdf_merge.add_argument("output", type=Path)
+    pdf_merge.add_argument("sources", nargs="+", type=Path)
+    pdf_merge.set_defaults(run=run_pdf)
+    pdf_comp = pdf_sub.add_parser("compress", help="Compress a PDF with Ghostscript")
+    pdf_comp.add_argument("source", type=Path)
+    pdf_comp.add_argument("output", type=Path)
+    pdf_comp.add_argument("--preset", choices=("screen", "ebook", "printer"), default="ebook")
+    pdf_comp.set_defaults(run=run_pdf)
+    pdf_img = pdf_sub.add_parser("from-images", help="Combine images into a PDF")
+    pdf_img.add_argument("output", type=Path)
+    pdf_img.add_argument("sources", nargs="+", type=Path)
+    pdf_img.set_defaults(run=run_pdf)
+    pdf_txt = pdf_sub.add_parser("text", help="Extract text from a PDF")
+    pdf_txt.add_argument("source", type=Path)
+    pdf_txt.add_argument("--output", type=Path)
+    pdf_txt.set_defaults(run=run_pdf)
+    pdf_off = pdf_sub.add_parser("from-office", help="Convert Office document to PDF via LibreOffice")
+    pdf_off.add_argument("source", type=Path)
+    pdf_off.add_argument("output", type=Path)
+    pdf_off.set_defaults(run=run_pdf)
+    pdf_doc = pdf_sub.add_parser("to-word", help="Convert PDF to DOCX")
+    pdf_doc.add_argument("source", type=Path)
+    pdf_doc.add_argument("output", type=Path)
+    pdf_doc.set_defaults(run=run_pdf)
+    pdf_split = pdf_sub.add_parser("split", help="Extract selected pages into a new PDF")
+    pdf_split.add_argument("source", type=Path)
+    pdf_split.add_argument("output", type=Path)
+    pdf_split.add_argument("--pages", required=True, help="Page spec such as 1-3,5")
+    pdf_split.set_defaults(run=run_pdf)
+    pdf_pimg = pdf_sub.add_parser("to-images", help="Render PDF pages as PNG or JPEG")
+    pdf_pimg.add_argument("source", type=Path)
+    pdf_pimg.add_argument("output_dir", type=Path)
+    pdf_pimg.add_argument("--format", choices=("png", "jpeg", "jpg"), default="png")
+    pdf_pimg.add_argument("--dpi", type=positive, default=150)
+    pdf_pimg.set_defaults(run=run_pdf)
+    pdf_eimg = pdf_sub.add_parser("extract-images", help="Extract embedded images from a PDF")
+    pdf_eimg.add_argument("source", type=Path)
+    pdf_eimg.add_argument("output_dir", type=Path)
+    pdf_eimg.set_defaults(run=run_pdf)
+    pdf_rot = pdf_sub.add_parser("rotate", help="Rotate PDF pages by 90, 180, or 270 degrees")
+    pdf_rot.add_argument("source", type=Path)
+    pdf_rot.add_argument("output", type=Path)
+    pdf_rot.add_argument("--degrees", type=int, choices=(90, 180, 270), required=True)
+    pdf_rot.set_defaults(run=run_pdf)
+    pdf_prot = pdf_sub.add_parser("protect", help="Password-protect a PDF")
+    pdf_prot.add_argument("source", type=Path)
+    pdf_prot.add_argument("output", type=Path)
+    pdf_prot.add_argument("--password-stdin", action="store_true")
+    pdf_prot.set_defaults(run=run_pdf)
+    pdf_unl = pdf_sub.add_parser("unlock", help="Unlock a password-protected PDF")
+    pdf_unl.add_argument("source", type=Path)
+    pdf_unl.add_argument("output", type=Path)
+    pdf_unl.add_argument("--password-stdin", action="store_true")
+    pdf_unl.set_defaults(run=run_pdf)
+
+    archive = commands.add_parser("archive", help="Inspect, safely extract and create archives")
+    arch_sub = archive.add_subparsers(dest="archive_cmd", required=True)
+    arch_ls = arch_sub.add_parser("list", help="Inspect archive contents without extracting")
+    arch_ls.add_argument("archive", type=Path)
+    arch_ls.set_defaults(run=run_archive)
+    arch_ex = arch_sub.add_parser("extract", help="Safely extract an archive")
+    arch_ex.add_argument("archive", type=Path)
+    arch_ex.add_argument("destination", type=Path)
+    arch_ex.add_argument("--no-subfolder", action="store_true")
+    arch_ex.set_defaults(run=run_archive)
+    arch_cr = arch_sub.add_parser("create", help="Create a new archive")
+    arch_cr.add_argument("output", type=Path)
+    arch_cr.add_argument("sources", nargs="+", type=Path)
+    arch_cr.add_argument("--format", choices=("zip", "tar.gz", "tar.zst"), default="zip")
+    arch_cr.add_argument("--skip-dev-caches", action="store_true")
+    arch_cr.set_defaults(run=run_archive)
+
+    insp = commands.add_parser("inspect", help="Inspect file magic bytes, metadata and SHA-256")
+    insp.add_argument("file", type=Path)
+    insp.set_defaults(run=run_inspect)
+
+    media = commands.add_parser("media", help="Optional ffmpeg video/audio quick tools")
+    media_sub = media.add_subparsers(dest="media_cmd", required=True)
+    m_aud = media_sub.add_parser("audio", help="Extract audio from a video file")
+    m_aud.add_argument("source", type=Path)
+    m_aud.add_argument("output", type=Path)
+    m_aud.add_argument("--format", choices=("mp3", "wav"), default="mp3")
+    m_aud.set_defaults(run=run_media)
+    m_cmp = media_sub.add_parser("compress", help="Trim or compress a video file")
+    m_cmp.add_argument("source", type=Path)
+    m_cmp.add_argument("output", type=Path)
+    m_cmp.add_argument("--start")
+    m_cmp.add_argument("--end")
+    m_cmp.add_argument("--crf", type=int, default=28)
+    m_cmp.add_argument("--max-height", type=positive)
+    m_cmp.set_defaults(run=run_media)
+    m_gif = media_sub.add_parser("gif", help="Convert a video clip to a GIF")
+    m_gif.add_argument("source", type=Path)
+    m_gif.add_argument("output", type=Path)
+    m_gif.add_argument("--start")
+    m_gif.add_argument("--duration")
+    m_gif.add_argument("--fps", type=positive, default=12)
+    m_gif.add_argument("--width", type=positive, default=640)
+    m_gif.set_defaults(run=run_media)
+
+    image = commands.add_parser("image", help="Offline image tools")
+    img_sub = image.add_subparsers(dest="image_cmd", required=True)
+    img_conv = img_sub.add_parser("convert", help="Convert images to PNG, JPEG or WebP")
+    img_conv.add_argument("output_dir", type=Path)
+    img_conv.add_argument("format", choices=("PNG", "JPG", "JPEG", "WEBP", "png", "jpg", "jpeg", "webp"))
+    img_conv.add_argument("sources", nargs="+", type=Path)
+    img_conv.add_argument("--quality", type=int, default=85)
+    img_conv.set_defaults(run=run_image)
+    img_res = img_sub.add_parser("resize", help="Resize images preserving aspect ratio")
+    img_res.add_argument("output_dir", type=Path)
+    img_res.add_argument("sources", nargs="+", type=Path)
+    img_res.add_argument("--max-size", type=positive)
+    img_res.add_argument("--width", type=positive)
+    img_res.add_argument("--height", type=positive)
+    img_res.add_argument("--quality", type=int, default=85)
+    img_res.set_defaults(run=run_image)
+    img_exif = img_sub.add_parser("strip-exif", help="Write copies without EXIF/metadata")
+    img_exif.add_argument("output_dir", type=Path)
+    img_exif.add_argument("sources", nargs="+", type=Path)
+    img_exif.add_argument("--quality", type=int, default=92)
+    img_exif.set_defaults(run=run_image)
+
+    digest = commands.add_parser("hash", help="Compute or verify a file or text checksum")
+    digest.add_argument("--algo", choices=("sha256", "sha512", "md5"), default="sha256")
+    digest.add_argument("--expect", help="Expected digest to compare against")
+    digest.add_argument("--base-dir", type=Path, help="Base directory for --verify-sums")
+    src = digest.add_mutually_exclusive_group(required=True)
+    src.add_argument("--text", help="Hash literal text")
+    src.add_argument("--verify-sums", type=Path, help="Verify a SHA256SUMS manifest")
+    src.add_argument("file", nargs="?", type=Path, help="File to hash")
+    digest.set_defaults(run=run_hash)
+
+    fmt = commands.add_parser("fmt", help="Format or convert JSON, TOML, and CSV")
+    fmt.add_argument("kind", choices=("json", "toml", "csv2json", "json2csv"))
+    fmt.add_argument("file", nargs="?", type=Path, help="Input file (default: stdin)")
+    fmt.add_argument("--minify", action="store_true", help="Minify JSON output")
+    fmt.add_argument("--to-json", action="store_true", help="Convert TOML to JSON")
+    fmt.set_defaults(run=run_fmt)
+
+    regex = commands.add_parser("regex", help="Test a regular expression offline")
+    regex.add_argument("pattern")
+    regex.add_argument("file", nargs="?", type=Path, help="Input file (default: stdin)")
+    regex.add_argument("-i", "--ignore-case", action="store_true")
+    regex.add_argument("-m", "--multiline", action="store_true")
+    regex.add_argument("-s", "--dotall", action="store_true")
+    regex.set_defaults(run=run_regex)
+
+    text_cmd = commands.add_parser("text", help="Clean lines or convert text case")
+    text_sub = text_cmd.add_subparsers(dest="text_cmd", required=True)
+    t_clean = text_sub.add_parser("clean", help="Trim, deduplicate, sort or drop empty lines")
+    t_clean.add_argument("file", nargs="?", type=Path)
+    t_clean.add_argument("--trim", action="store_true")
+    t_clean.add_argument("--drop-empty", action="store_true")
+    t_clean.add_argument("--dedupe", action="store_true")
+    t_clean.add_argument("--sort", action="store_true")
+    t_clean.set_defaults(run=run_text)
+    t_case = text_sub.add_parser("case", help="Convert text case style")
+    t_case.add_argument("style", choices=("lower", "upper", "title", "snake", "camel", "kebab"))
+    t_case.add_argument("file", nargs="?", type=Path)
+    t_case.set_defaults(run=run_text)
+
+    jwt = commands.add_parser("jwt", help="Decode JWT header and payload offline")
+    jwt.add_argument("token")
+    jwt.set_defaults(run=run_jwt)
+
+    passgen = commands.add_parser("passgen", help="Generate a CSPRNG password, token or UUID")
+    gen = passgen.add_mutually_exclusive_group()
+    gen.add_argument("--token", nargs="?", const=32, type=positive, metavar="BYTES")
+    gen.add_argument("--uuid", action="store_true")
+    passgen.add_argument("--length", type=positive, default=20)
+    passgen.add_argument("--no-symbols", action="store_true")
+    passgen.set_defaults(run=run_passgen)
+
     return dispatch(parser, sys.argv[1:])

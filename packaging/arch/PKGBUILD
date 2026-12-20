@@ -1,21 +1,31 @@
 pkgname=ame-toolkit
-pkgver=1.1.1
+pkgver=2.0.0
 pkgrel=1
 pkgdesc="Native file, backup and project tools for Linux"
 arch=('any')
 url="https://github.com/zelda19/ame-organizer"
-license=('unknown')
+license=('MIT')
 depends=('python>=3.11' 'python-gobject' 'gtk4>=4.10' 'libadwaita>=1.7' 'util-linux')
 optdepends=(
     'git: inspect local project status'
     'systemd: view local service status'
     'gvfs: mount, unmount and eject drives via desktop integration'
     'udisks2: detect and manage removable storage devices'
+    'python-pillow: convert, resize, strip EXIF, and combine images into PDF'
+    'poppler: merge, split, render PDFs and extract text or images'
+    'ghostscript: compress, rotate and protect PDF files'
+    'libarchive: inspect and extract .tar.zst, .7z and .rar archives'
+    'p7zip: inspect and extract .7z archives'
+    'unrar: inspect and extract .rar archives'
+    'zstd: create and extract .tar.zst archives'
+    'libreoffice-fresh: convert Office documents to PDF and PDF to Word'
+    'ffmpeg: extract audio, compress video and export GIFs'
+    'qpdf: password-protect and unlock PDFs with AES-256'
 )
 makedepends=('python-build' 'python-setuptools' 'python-wheel' 'python-installer')
 checkdepends=('desktop-file-utils' 'appstream')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('180784ca3647657200dac8af3d254725b3d3b2c9410f1dfd38f14c6ce97cb3c0')
+sha256sums=('5a97111710ff38108f0ae861bf6a6947f8a4485461e8c05cc939189bfc3f8bda')
 
 build() {
     cd "$pkgname-$pkgver"
@@ -32,4 +42,5 @@ check() {
 package() {
     cd "$pkgname-$pkgver"
     python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

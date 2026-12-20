@@ -1,6 +1,18 @@
 from pathlib import Path
 
-from gi.repository import Adw, Gio, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
+
+
+def copy_text(window, text: str, message: str = "Copied to clipboard."):
+    if not text:
+        window.toast("Nothing to copy.")
+        return
+    display = Gdk.Display.get_default()
+    if display is None:
+        window.error("Clipboard is unavailable.")
+        return
+    display.get_clipboard().set(text)
+    window.toast(message)
 
 
 def vertical(spacing=12):
@@ -246,6 +258,100 @@ def drive_card(drive, *, compact=False, buttons=()):
     return card
 
 
+def badge_icon(icon_name, tone, *, size=24, pixel_size=14):
+    badge = Gtk.Box(
+        halign=Gtk.Align.CENTER,
+        valign=Gtk.Align.CENTER,
+        hexpand=False,
+        vexpand=False,
+        css_classes=["tool-badge", tone],
+    )
+    badge.set_size_request(size, size)
+    img = Gtk.Image(
+        icon_name=icon_name,
+        pixel_size=pixel_size,
+        halign=Gtk.Align.CENTER,
+        valign=Gtk.Align.CENTER,
+        hexpand=True,
+        vexpand=False,
+    )
+    badge.append(img)
+    return badge
+
+
+def action_chip(title, icon_name, tone, on_click, subtitle=None):
+    inner = Gtk.Box(spacing=12, valign=Gtk.Align.CENTER)
+    inner.append(badge_icon(icon_name, tone, size=32, pixel_size=18))
+    text_box = vertical(2)
+    text_box.set_hexpand(True)
+    text_box.set_valign(Gtk.Align.CENTER)
+    text_box.append(Gtk.Label(
+        label=title,
+        xalign=0,
+        ellipsize=Pango.EllipsizeMode.END,
+        css_classes=["action-chip-title"],
+    ))
+    if subtitle:
+        text_box.append(Gtk.Label(
+            label=subtitle,
+            xalign=0,
+            ellipsize=Pango.EllipsizeMode.END,
+            css_classes=["caption", "hint"],
+        ))
+    inner.append(text_box)
+    arrow = Gtk.Label(label="↗", css_classes=["action-chip-arrow"], valign=Gtk.Align.CENTER)
+    inner.append(arrow)
+    btn = Gtk.Button(child=inner, css_classes=["action-chip"], hexpand=True)
+    btn.set_tooltip_text(title)
+    btn.update_property([Gtk.AccessibleProperty.LABEL], [title])
+    btn.connect("clicked", lambda _: on_click())
+    return btn
+
+
+def tab_switcher(stack):
+    wrap = Adw.WrapBox(child_spacing=6, line_spacing=6, justify=Adw.JustifyMode.FILL)
+    wrap.add_css_class("tab-switcher")
+    wrap.set_halign(Gtk.Align.START)
+    buttons: dict[str, Gtk.ToggleButton] = {}
+    syncing = False
+    pages = stack.get_pages()
+    # Retain strong reference so GObject does not GC the SelectionModel
+    wrap._pages = pages
+
+    def sync(*_):
+        nonlocal syncing
+        syncing = True
+        current = stack.get_visible_child_name()
+        for name, btn in buttons.items():
+            btn.set_active(name == current)
+        syncing = False
+
+    def rebuild(*_):
+        clear(wrap)
+        buttons.clear()
+        for idx in range(pages.get_n_items()):
+            page = pages.get_item(idx)
+            name = page.get_name()
+            title = page.get_title() or name
+            btn = Gtk.ToggleButton(label=title, css_classes=["tab-pill"])
+            def on_toggled(widget, target=name):
+                if syncing:
+                    return
+                if widget.get_active():
+                    stack.set_visible_child_name(target)
+                elif stack.get_visible_child_name() == target:
+                    widget.set_active(True)
+            btn.connect("toggled", on_toggled)
+            buttons[name] = btn
+            wrap.append(btn)
+        sync()
+
+    pages.connect("items-changed", rebuild)
+    stack.connect("notify::visible-child-name", sync)
+    rebuild()
+    return wrap
+
+
 def empty_external_card(compact=False):
     box = inset(Gtk.Box(spacing=12), 12 if compact else 16)
     box.append(Gtk.Image(icon_name="drive-removable-media-symbolic", pixel_size=18 if compact else 24,
@@ -269,8 +375,11 @@ class Page(Gtk.ScrolledWindow):
     def __init__(self, window):
         super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.window = window
-        self.body = inset(vertical(20), 18)
-        self.set_child(Adw.Clamp(child=self.body, maximum_size=800, tightening_threshold=630))
+        self.body = inset(vertical(20), 20)
+        self.body.set_margin_start(24)
+        self.body.set_margin_end(24)
+        self.body.set_hexpand(True)
+        self.set_child(Adw.Clamp(child=self.body, maximum_size=100000, tightening_threshold=100000))
         self.results = vertical(12)
 
     def heading(self, title, detail=None, *, action=None, image=None):

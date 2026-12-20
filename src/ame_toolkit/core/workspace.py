@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from datetime import datetime
 import os
 from pathlib import Path
+import re
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -114,6 +116,71 @@ def add_project(folder: Path) -> Path:
 def remove_project(path: Path):
     with _database(write=True) as db:
         db.execute("DELETE FROM projects WHERE path=?", (str(path),))
+
+
+_TAG_RE = re.compile(r"(?<!\w)#([a-zA-Z0-9_-]+)")
+_TERMINALS = (
+    "ptyxis",
+    "kgx",
+    "gnome-terminal",
+    "konsole",
+    "kitty",
+    "alacritty",
+    "wezterm",
+    "foot",
+    "xfce4-terminal",
+    "xterm",
+)
+
+
+def extract_tags(body: str) -> tuple[str, ...]:
+    seen = dict.fromkeys(match.lower() for match in _TAG_RE.findall(body))
+    return tuple(seen)
+
+
+def all_tags(items: tuple[Note, ...]) -> tuple[str, ...]:
+    tags = {tag for note in items for tag in extract_tags(note.body)}
+    return tuple(sorted(tags))
+
+
+def export_notes_markdown(items: tuple[Note, ...], destination: Path) -> Path:
+    from .activity import check_directory
+
+    target = Path(os.path.abspath(Path(destination).expanduser()))
+    check_directory(target.parent)
+    if target.is_symlink() or target.exists():
+        raise ValueError(f"Refusing to overwrite existing file: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    sections = []
+    for note in items:
+        tags = extract_tags(note.body)
+        meta = f"*{note.modified}*"
+        if tags:
+            meta += " · " + " ".join(f"#{tag}" for tag in tags)
+        sections.append(f"## {note.title}\n\n{meta}\n\n{note.body.strip()}\n")
+    content = "# Ame Toolkit Notes\n\n" + ("\n---\n\n".join(sections) if sections else "_No notes._\n")
+    try:
+        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise ValueError(f"Refusing to overwrite existing file: {target}") from None
+    except OSError as error:
+        raise ValueError(f"Could not write export file: {target} ({error.strerror or error})") from None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as handle:
+            handle.write(content)
+    finally:
+        os.close(fd)
+    return target
+
+
+def detect_terminal() -> list[str] | None:
+    for name in _TERMINALS:
+        found = shutil.which(name)
+        if found:
+            if name == "wezterm":
+                return [found, "start"]
+            return [found]
+    return None
 
 
 @dataclass(frozen=True)
