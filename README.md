@@ -8,7 +8,7 @@
 
 Ame Toolkit is a fast, offline, privacy-first Linux desktop workbench (`GTK 4 / libadwaita`) and display-free CLI (`ame`). Nothing ever leaves your machine and no account is required.
 
-![Ame Toolkit Home showing the Ame Workbench interface](assets/demo.png)
+![Ame Toolkit Home showing the Ame Workbench interface](assets/demo-v2.png)
 
 ## What you can do
 
