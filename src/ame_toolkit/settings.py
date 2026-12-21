@@ -16,6 +16,8 @@ class Settings:
     backup_destination_id: DestinationId | None = None
     pinned_tools: tuple[str, ...] = DEFAULT_PINNED
     recent_tools: tuple[str, ...] = ()
+    job_ghost_applied_days: int = 14
+    job_ghost_interview_days: int = 10
 
 
 def config_file() -> Path:
@@ -62,9 +64,18 @@ def load() -> Settings:
         if not isinstance(recent, list) or any(not isinstance(item, str) for item in recent):
             raise ValueError("Invalid recent tools in preferences.")
         recent_tools = tuple(dict.fromkeys(item for item in recent if item in VALID_RECENT_IDS))[:MAX_RECENT_TOOLS]
+
+    def threshold(key, default):
+        value = values.get(key, default)
+        if type(value) is not int or not (1 <= value <= 365):
+            raise ValueError(f"Invalid job tracker threshold in preferences: {key}")
+        return value
+
     return Settings(
         folder("organizer_folder"), destination, values.get("appearance", "system"),
         identity, pinned_tools, recent_tools,
+        threshold("job_ghost_applied_days", 14),
+        threshold("job_ghost_interview_days", 10),
     )
 
 
@@ -82,6 +93,10 @@ def save(settings: Settings):
         data["pinned_tools"] = list(settings.pinned_tools)
     if settings.recent_tools:
         data["recent_tools"] = list(settings.recent_tools[:MAX_RECENT_TOOLS])
+    if settings.job_ghost_applied_days != 14:
+        data["job_ghost_applied_days"] = settings.job_ghost_applied_days
+    if settings.job_ghost_interview_days != 10:
+        data["job_ghost_interview_days"] = settings.job_ghost_interview_days
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False, mode="w", encoding="utf-8") as tmp:
         path = Path(tmp.name)
         try:

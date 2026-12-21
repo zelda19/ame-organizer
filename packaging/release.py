@@ -27,7 +27,7 @@ def digest(path):
 def source_archive():
     archive = ARCH / f"{NAME}.tar.gz"
     files = [ROOT / name for name in (
-        "README.md", "GUIDE.md", "LICENSE", "pyproject.toml", "organizer.py", "assets/ame-profile.png", "assets/demo.png",
+        "README.md", "GUIDE.md", "LICENSE", "pyproject.toml", "organizer.py", "assets/ame-profile.png", "assets/demo.png", "assets/demo-v2.png",
     )]
     files.extend((ROOT / "data").glob("io.github.zelda19.AmeToolkit.*"))
     files.append(ROOT / "src/ame_toolkit/style.css")

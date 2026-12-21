@@ -27,7 +27,7 @@ jobs:
           pacman -Syu --noconfirm --needed \
             python python-gobject gtk4 libadwaita adwaita-icon-theme \
             python-build python-setuptools python-wheel python-installer \
-            desktop-file-utils appstream namcap util-linux git weston dbus ffmpeg
+            desktop-file-utils appstream namcap util-linux git weston dbus ffmpeg python-pillow
 
       - uses: actions/checkout@v4
 

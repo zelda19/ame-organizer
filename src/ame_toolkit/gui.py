@@ -111,6 +111,7 @@ class Window(Adw.ApplicationWindow):
         self.job = None
         self._selection_dialog = None
         self._progress_timer = None
+        self._pending_nav_handler = None
         self._temp_files: list[Path] = []
         self.drives = ()
         self.drive_monitor = DriveMonitor(
@@ -248,6 +249,7 @@ class Window(Adw.ApplicationWindow):
             "Dev Tools": make_factory("devtools_ui", "DevTools"),
             "File Inspector": make_factory("workbench_ui", "FileInspector"),
             "Workflows": make_factory("workflows_ui", "Workflows"),
+            "Job Tracker": make_factory("jobs_ui", "JobTracker"),
             "Quick Notes": make_factory("workspace", "Notes"),
             "Projects": make_factory("workspace", "Projects"),
             "Services": make_factory("monitor", "Services"),
@@ -302,6 +304,7 @@ class Window(Adw.ApplicationWindow):
             ("Media", "Media", "video-x-generic", "media", 3),
             ("Dev Tools", "Dev Tools", "utilities-terminal", "dev", 8),
             ("Inspector", "File Inspector", "security-high", "inspector", 2),
+            ("Job Tracker", "Job Tracker", "x-office-address-book", "jobs", 3),
             ("Workspace", "Quick Notes", "document-edit", "workspace", 2),
             ("System", "Services", "system-run", "system", 2),
         )
@@ -353,6 +356,9 @@ class Window(Adw.ApplicationWindow):
 
     def _cleanup(self, *_):
         self._stop_progress_timer()
+        if self._pending_nav_handler:
+            self.stack.disconnect(self._pending_nav_handler)
+            self._pending_nav_handler = None
         for tmp in self._temp_files:
             tmp.unlink(missing_ok=True)
         self._temp_files.clear()
@@ -761,7 +767,10 @@ class Window(Adw.ApplicationWindow):
             dialog.force_close()
             self.record_recent_tool(target_id)
             page_id, tab_name = target
-            if target_id in ("sub:images:convert", "sub:images:resize"):
+            if target_id == "sub:jobs:add":
+                self.navigate_tab(page_id, tab_name or "pipeline", instant=True)
+                self.pages[page_id].open_add_dialog()
+            elif target_id in ("sub:images:convert", "sub:images:resize"):
                 self.navigate(page_id, instant=True)
                 images = self.pages[page_id]
                 if target_id == "sub:images:convert":
@@ -877,12 +886,27 @@ class Window(Adw.ApplicationWindow):
         self.back_btn.set_visible(name not in self.primary_ids)
         self.header.set_label("WORKBENCH" if name == "Home" else name)
         page = self.pages[name]
-        if instant or previous is None or previous == name or not self._animations_active():
+        animating = not (instant or previous is None or previous == name or not self._animations_active())
+        if self._pending_nav_handler:
+            self.stack.disconnect(self._pending_nav_handler)
+            self._pending_nav_handler = None
+        if not animating:
+            self.stack.set_hhomogeneous(name != "Job Tracker")
             self.stack.set_transition_duration(0)
             self.stack.set_visible_child_full(name, Gtk.StackTransitionType.NONE)
         else:
             self.stack.set_transition_duration(90)
             self.stack.set_visible_child_full(name, Gtk.StackTransitionType.CROSSFADE)
+
+            def after_transition(stack, _pspec):
+                if stack.get_transition_running():
+                    return
+                if self._pending_nav_handler:
+                    stack.disconnect(self._pending_nav_handler)
+                    self._pending_nav_handler = None
+                stack.set_hhomogeneous(stack.get_visible_child_name() != "Job Tracker")
+
+            self._pending_nav_handler = self.stack.connect("notify::transition-running", after_transition)
         if self.split.get_collapsed():
             self.split.set_show_sidebar(False)
         page.enter()

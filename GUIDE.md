@@ -1,6 +1,6 @@
 # Ame Toolkit Technical Guide
 
-Ame Toolkit `v2.1.0` is a native Linux desktop workbench (`GTK 4 / libadwaita`) paired with a display-free Python CLI (`ame`). All operations run locally and offline.
+Ame Toolkit `v2.2.0` is a native Linux desktop workbench (`GTK 4 / libadwaita`) paired with a display-free Python CLI (`ame`). All operations run locally and offline.
 
 ## Requirements
 
@@ -100,6 +100,19 @@ All core modules are display-free and run directly through `ame` (or `PYTHONPATH
 - `ame workflow run WORKFLOW PATHS... [--output DIR] [--apply]`
 
 Built-in workflows (`prepare-resume`, `share-photos-safely`, `submit-schoolwork`, `share-project`, `prepare-gaming-clip`) and custom saved workflows live in `~/.config/ame-toolkit/workflows.json`. Workflows execute only allowlisted local operations, preview plans before running (distinguishing intermediate steps from final outputs), publish final outputs atomically without overwriting existing files, discard staged intermediate files on cancel, and map step-2+ failures back to original input files for **Retry failed items**.
+
+### Job Tracker (`ame jobs`)
+- `ame jobs add COMPANY ROLE [--platform ...] [--setup ...] [--location ...] [--shift ...] [--salary ...] [--url ...] [--contact ...] [--resume ...] [--resume-path ...] [--status ...] [--applied YYYY-MM-DD] [--follow-up YYYY-MM-DD] [--notes ...]`
+- `ame jobs list [--status ...] [--platform ...] [--resume ...] [--ghosted] [--search TEXT]`
+- `ame jobs show ID`
+- `ame jobs update ID [--status ...] [--follow-up YYYY-MM-DD] [--notes ...]`
+- `ame jobs followup ID [--note ...] [--next-follow-up YYYY-MM-DD]`
+- `ame jobs note ID TEXT`
+- `ame jobs delete ID [--yes]`
+- `ame jobs stats`
+- `ame jobs export FILE --format csv|json|md`
+
+Applications and timeline events live in `$XDG_DATA_HOME/ame-toolkit/jobs.sqlite3`, which is created only after the first application is saved. Silence thresholds for likely-ghosted detection (`job_ghost_applied_days=14`, `job_ghost_interview_days=10`, valid range `1..365`) persist in preferences. Exports write atomically without overwriting existing files, neutralize CSV formulas, escape Markdown table cells, and emit `ame-sync-v1` JSON.
 
 ### PDF & Office (`ame pdf`)
 - `ame pdf merge OUTPUT SRC1 SRC2...`

@@ -1,6 +1,6 @@
 # Linux Desktop Toolkit
 
-[![Version](https://img.shields.io/badge/version-2.1.0-blue)](GUIDE.md)
+[![Version](https://img.shields.io/badge/version-2.2.0-blue)](GUIDE.md)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](GUIDE.md)
 [![AppImage](https://img.shields.io/badge/format-AppImage-555555)](GUIDE.md#portable-appimage)
@@ -21,6 +21,7 @@ An all-in-one offline desktop app for everyday file, document, media, and storag
 | Area | What you can do |
 | --- | --- |
 | **Smart Workflows** | Save and run allowlisted multi-step local file pipelines (resume prep, photo privacy, schoolwork PDFs, project archives, gaming clips) with preview before apply. |
+| **Job Tracker** | Log job applications offline in local SQLite, track stages and follow-ups, flag likely-ghosted entries, review response and interview statistics, and export CSV, Markdown, or JSON. |
 | **Files & Folders** | Organize downloads, rename files in bulk, find duplicates, and jump to recent files. |
 | **Storage & Backups** | Monitor internal and external drives with low-space warnings, mount/eject USBs, and create safe dated folder backups. |
 | **Archives** | Preview archive contents before extracting `.zip`, `.tar.*`, `.7z`, and `.rar` files, or pack folders into new archives. |
@@ -41,6 +42,15 @@ Press `Ctrl+K` anytime to search tools and sub-tools, or press `Ctrl+K` then `En
 
 Open **Images → Extract Frames** and drop a video or choose one with the file picker. Preview the video, use the arrow keys to step through frames, and save one frame or extract a batch by frame count, time interval, or selected range. FFmpeg and FFprobe run locally. **Convert Images** includes optional resizing, and **Strip Metadata** removes image metadata.
 
+### Track job applications
+
+Open **Job Tracker** from the sidebar, Home quick actions, or `Ctrl+K` and choose **+ Add Application**. Company and role are required; add platform, work setup, location, shift, salary range, job link, contact, resume file, applied date, follow-up date, and notes as needed. The local SQLite database is created only after the first application is saved, and duplicate company and role entries only show a warning.
+
+- **Pipeline:** Filter by Active, Needs Follow-Up, Interviews, Offers, Closed, or All; narrow by platform, resume version, or search; sort by urgency; switch compact or comfortable rows; and page through 25, 50, or all results. Click a row for details and timeline, or use the inline status menu to move stages in one click. Wide windows show a side inspector; narrow windows open a detail dialog.
+- **Follow-Ups:** Review overdue follow-up dates and likely-ghosted applications using configurable silence thresholds (1–365 days). Log follow-ups, mark applications ghosted, or batch-triage selected or all stale entries.
+- **Statistics:** See total applied, response, interview, offer, and ghost rates, average days to reply, weekly pace, pipeline funnel, and breakdowns by platform, resume version, and work setup.
+- **Export:** Write non-overwriting CSV, Markdown, or `ame-sync-v1` JSON files to a location you choose.
+
 ## Download & Install
 
 ### Portable AppImage (works on most Linux distros)
@@ -50,8 +60,8 @@ Download the AppImage, right-click it → **Properties** → turn on **Allow exe
 Or run it from a terminal:
 
 ```bash
-chmod +x Ame-Toolkit-2.1.0-x86_64.AppImage
-./Ame-Toolkit-2.1.0-x86_64.AppImage
+chmod +x Ame-Toolkit-2.2.0-x86_64.AppImage
+./Ame-Toolkit-2.2.0-x86_64.AppImage
 ```
 
 If FUSE isn't installed on your system, add `--appimage-extract-and-run` before any command-line arguments.
@@ -59,7 +69,7 @@ If FUSE isn't installed on your system, add `--appimage-extract-and-run` before 
 ### Arch Linux
 
 ```bash
-sudo pacman -U ./ame-toolkit-2.1.0-1-any.pkg.tar.zst
+sudo pacman -U ./ame-toolkit-2.2.0-1-any.pkg.tar.zst
 ```
 
 ### Run from source

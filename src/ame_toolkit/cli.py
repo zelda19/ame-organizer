@@ -739,12 +739,197 @@ def run_workflow_cli(args):
     return 1 if result.failed else 0
 
 
+def _print_jobs_breakdown(title: str, rows):
+    if not rows:
+        return
+    print(f"\n{title}:")
+    for row in rows:
+        print(
+            f"  {row.label}: {row.applied} applied, {row.response_rate:.1f}% reply, "
+            f"{row.interviews} interviews, {row.ghost_rate:.1f}% ghosted"
+        )
+
+
+def _load_job_thresholds() -> tuple[int, int]:
+    from . import settings
+
+    try:
+        prefs = settings.load()
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Could not read job tracker settings: {error}") from error
+    return prefs.job_ghost_applied_days, prefs.job_ghost_interview_days
+
+
+def run_jobs_cli(args):
+    import sqlite3
+    from .core import jobtracker as jt
+
+    cmd = args.jobs_cmd
+    if cmd in ("list", "stats", "export"):
+        applied_days, interview_days = _load_job_thresholds()
+    if cmd == "add":
+        try:
+            dups = jt.find_duplicates(args.company, args.role)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            raise ValueError(f"Could not check for duplicate applications: {error}") from error
+        if dups:
+            print(
+                f"Warning: possible duplicate found for {args.company} — {args.role} "
+                f"({len(dups)} existing).",
+                file=sys.stderr,
+            )
+        app = jt.add_application(
+            args.company,
+            args.role,
+            platform=args.platform,
+            work_setup=args.setup,
+            location=args.location,
+            shift=args.shift,
+            salary_range=args.salary,
+            job_url=args.url,
+            contact=args.contact,
+            resume_version=args.resume,
+            resume_path=args.resume_path,
+            status=args.status,
+            applied_at=args.applied,
+            follow_up_at=args.follow_up,
+            notes=args.notes,
+        )
+        print(f"Added #{app.id}: {app.company} — {app.role} [{app.status}] ({app.platform})")
+        return 0
+
+    if cmd == "list":
+        valid_filters = (
+            "all", "active", "closed", "needs follow-up", "needs_followup", "needs-followup",
+            "likely ghosted", "interviews", "offers", *(s.casefold() for s in jt.STATUSES),
+        )
+        if args.status is not None and args.status.strip().casefold() not in valid_filters:
+            raise ValueError(
+                f"Invalid status filter '{args.status}'. Choose one of: "
+                f"All, Active, Closed, Needs Follow-Up, Likely Ghosted, Interviews, Offers, {', '.join(jt.STATUSES)}."
+            )
+        apps = jt.list_applications()
+        flags = {
+            f.application.id: f
+            for f in jt.detect_followups(apps, applied_days=applied_days, interview_days=interview_days)
+        }
+        filtered = jt.filter_applications(
+            apps,
+            status=args.status,
+            platform=args.platform,
+            resume_version=args.resume,
+            search=args.search or "",
+            ghosted_only=args.ghosted,
+            applied_days=applied_days,
+            interview_days=interview_days,
+            flags=flags,
+        )
+        if not filtered:
+            print("No matching job applications.")
+            return 0
+        print("ID\tCOMPANY\tROLE\tSTATUS\tPLATFORM\tSETUP\tAPPLIED\tSILENT")
+        for app in filtered:
+            flag = flags[app.id]
+            silent = f"{flag.days_silent}d" + (" (likely ghosted)" if flag.likely_ghosted else "")
+            print(
+                f"{app.id}\t{app.company}\t{app.role}\t{app.status}\t"
+                f"{app.platform}\t{app.work_setup}\t{app.applied_at}\t{silent}"
+            )
+        return 0
+
+    if cmd == "show":
+        app = jt.get_application(args.id)
+        events = jt.list_events(app.id)
+        print(f"#{app.id} {app.company} — {app.role}")
+        print(f"Status: {app.status} · Platform: {app.platform} · Setup: {app.work_setup}")
+        if app.location:
+            print(f"Location: {app.location}")
+        if app.shift and app.shift != "Unspecified":
+            print(f"Shift: {app.shift}")
+        if app.salary_range:
+            print(f"Salary: {app.salary_range}")
+        if app.job_url:
+            print(f"URL: {app.job_url}")
+        if app.contact:
+            print(f"Contact: {app.contact}")
+        if app.resume_version:
+            print(f"Resume: {app.resume_version}")
+        print(f"Applied: {app.applied_at} · Last contact: {app.last_contact_at}")
+        if app.follow_up_at:
+            print(f"Follow-up: {app.follow_up_at}")
+        if app.notes:
+            print(f"Notes: {app.notes}")
+        if events:
+            print("Timeline:")
+            for ev in events:
+                print(f"  {ev.created_at[:10]}  [{ev.event_type}]  {ev.detail}")
+        return 0
+
+    if cmd == "update":
+        changes = {}
+        if args.status is not None:
+            changes["status"] = args.status
+        if args.follow_up is not None:
+            changes["follow_up_at"] = args.follow_up
+        if args.notes is not None:
+            changes["notes"] = args.notes
+        if not changes:
+            raise ValueError("Specify at least one field to update (--status, --follow-up, or --notes).")
+        app = jt.update_application(args.id, **changes)
+        print(f"Updated #{app.id}: {app.company} — {app.role} [{app.status}]")
+        return 0
+
+    if cmd == "followup":
+        app = jt.log_followup(args.id, args.note or "", next_follow_up=args.next_follow_up)
+        print(f"Logged follow-up for #{app.id}: {app.company} — {app.role} (last contact {app.last_contact_at})")
+        return 0
+
+    if cmd == "note":
+        ev = jt.add_note_event(args.id, args.text)
+        print(f"Added note to #{args.id} ({ev.created_at[:10]}): {ev.detail}")
+        return 0
+
+    if cmd == "delete":
+        if not args.yes:
+            if not sys.stdin.isatty():
+                raise ValueError("Deleting an application and its timeline requires --yes in non-interactive use.")
+            app = jt.get_application(args.id)
+            if input(f"Delete #{app.id} ({app.company} — {app.role}) and its timeline? [y/N]: ").strip().casefold() not in ("y", "yes"):
+                print("Cancelled. Nothing changed.")
+                return 0
+        jt.delete_application(args.id)
+        print(f"Deleted application #{args.id}.")
+        return 0
+
+    if cmd == "stats":
+        apps, events = jt.read_snapshot()
+        s = jt.compute_stats(apps, events, applied_days=applied_days, interview_days=interview_days)
+        avg = f"{s.avg_days_to_reply:.1f}d" if s.avg_days_to_reply is not None else "n/a"
+        print(f"Total Applied: {s.total} (Active: {s.active}, Likely Ghosted: {s.likely_ghosted}, Overdue: {s.overdue_followups})")
+        print(f"Response Rate: {s.response_rate:.1f}% · Interview Rate: {s.interview_rate:.1f}% · Offer Rate: {s.offer_rate:.1f}% · Ghost Rate: {s.ghost_rate:.1f}%")
+        print(f"Avg Days to Reply: {avg} · This Week: {s.this_week} · 4-Week Avg: {s.weekly_avg_4w:.1f}/wk")
+        _print_jobs_breakdown("By Platform", s.by_platform)
+        _print_jobs_breakdown("By Resume Version", s.by_resume)
+        _print_jobs_breakdown("By Work Setup", s.by_setup)
+        return 0
+
+    if cmd == "export":
+        apps, events = jt.read_snapshot()
+        saved = jt.export_jobs(
+            apps, events, args.file, args.format,
+            applied_days=applied_days, interview_days=interview_days,
+        )
+        print(f"Exported {len(apps)} application(s) -> {saved}")
+        return 0
+    return 0
+
+
 def dispatch(parser, argv):
     from .core.jobs import Cancelled
 
     args = parser.parse_args(argv)
     errors = (OSError, ValueError)
-    if args.run in (organize, show_history, show_notes, show_projects):
+    if args.run in (organize, show_history, show_notes, show_projects, run_jobs_cli):
         import sqlite3
         errors += (sqlite3.Error,)
     try:
@@ -1049,5 +1234,68 @@ def main(argv=None):
     wf_run.add_argument("--output", type=Path, help="Optional output folder")
     wf_run.add_argument("--apply", action="store_true", help="Run the workflow instead of previewing")
     wf_run.set_defaults(run=run_workflow_cli)
+
+    jobs_cmd = commands.add_parser("jobs", help="Offline job application tracker")
+    jobs_sub = jobs_cmd.add_subparsers(dest="jobs_cmd", required=True)
+    j_add = jobs_sub.add_parser("add", help="Add a job application")
+    j_add.add_argument("company")
+    j_add.add_argument("role")
+    j_add.add_argument("--platform", default="JobStreet")
+    j_add.add_argument("--setup", default="Onsite")
+    j_add.add_argument("--location", default="")
+    j_add.add_argument("--shift", default="Unspecified")
+    j_add.add_argument("--salary", default="")
+    j_add.add_argument("--url", default="")
+    j_add.add_argument("--contact", default="")
+    j_add.add_argument("--resume", default="")
+    j_add.add_argument("--resume-path", dest="resume_path", default="")
+    j_add.add_argument("--status", default="Applied")
+    j_add.add_argument("--applied", default=None)
+    j_add.add_argument("--follow-up", dest="follow_up", default=None)
+    j_add.add_argument("--notes", default="")
+    j_add.set_defaults(run=run_jobs_cli)
+
+    j_ls = jobs_sub.add_parser("list", help="List job applications")
+    j_ls.add_argument("--status", default=None)
+    j_ls.add_argument("--platform", default=None)
+    j_ls.add_argument("--resume", default=None)
+    j_ls.add_argument("--ghosted", action="store_true")
+    j_ls.add_argument("--search", default="")
+    j_ls.set_defaults(run=run_jobs_cli)
+
+    j_show = jobs_sub.add_parser("show", help="Show application details and timeline")
+    j_show.add_argument("id", type=positive)
+    j_show.set_defaults(run=run_jobs_cli)
+
+    j_upd = jobs_sub.add_parser("update", help="Update an application")
+    j_upd.add_argument("id", type=positive)
+    j_upd.add_argument("--status", default=None)
+    j_upd.add_argument("--follow-up", dest="follow_up", default=None)
+    j_upd.add_argument("--notes", default=None)
+    j_upd.set_defaults(run=run_jobs_cli)
+
+    j_fu = jobs_sub.add_parser("followup", help="Log a follow-up for an application")
+    j_fu.add_argument("id", type=positive)
+    j_fu.add_argument("--note", default="")
+    j_fu.add_argument("--next-follow-up", dest="next_follow_up", default=None)
+    j_fu.set_defaults(run=run_jobs_cli)
+
+    j_note = jobs_sub.add_parser("note", help="Append a note to an application's timeline")
+    j_note.add_argument("id", type=positive)
+    j_note.add_argument("text")
+    j_note.set_defaults(run=run_jobs_cli)
+
+    j_del = jobs_sub.add_parser("delete", help="Delete a job application and its timeline")
+    j_del.add_argument("id", type=positive)
+    j_del.add_argument("--yes", "-y", action="store_true", help="Confirm permanent deletion")
+    j_del.set_defaults(run=run_jobs_cli)
+
+    j_stats = jobs_sub.add_parser("stats", help="Show job hunt statistics")
+    j_stats.set_defaults(run=run_jobs_cli)
+
+    j_exp = jobs_sub.add_parser("export", help="Export job applications without overwriting")
+    j_exp.add_argument("file", type=Path)
+    j_exp.add_argument("--format", choices=("csv", "json", "md"), required=True)
+    j_exp.set_defaults(run=run_jobs_cli)
 
     return dispatch(parser, args_list)
