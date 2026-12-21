@@ -30,9 +30,9 @@ An all-in-one offline desktop app for everyday file, document, media, and storag
 
 ## Quick start
 
-Drop any file or folder onto the Home screen (or press `Ctrl+O`) and the app will suggest the right tools automatically.
+Drop any file or folder onto the Home screen (or any active tool page, press `Ctrl+O`, or paste with `Ctrl+V`) and the app will suggest or load the right tool automatically. You can also choose **Open With → Ame Toolkit** in your file manager.
 
-Press `Ctrl+K` anytime to search and jump straight to any tool.
+Press `Ctrl+K` anytime to search tools and sub-tools, or press `Ctrl+K` then `Enter` to repeat your last-used tool. After finishing a task, use the result card's **Open**, **Show in folder**, **Copy path**, or **Next step →** buttons to jump straight to the next tool.
 
 ## Download & Install
 
@@ -43,8 +43,8 @@ Download the AppImage, right-click it → **Properties** → turn on **Allow exe
 Or run it from a terminal:
 
 ```bash
-chmod +x Ame-Toolkit-2.0.0-x86_64.AppImage
-./Ame-Toolkit-2.0.0-x86_64.AppImage
+chmod +x Ame-Toolkit-2.0.2-x86_64.AppImage
+./Ame-Toolkit-2.0.2-x86_64.AppImage
 ```
 
 If FUSE isn't installed on your system, add `--appimage-extract-and-run` before any command-line arguments.
@@ -52,7 +52,7 @@ If FUSE isn't installed on your system, add `--appimage-extract-and-run` before 
 ### Arch Linux
 
 ```bash
-sudo pacman -U ./ame-toolkit-2.0.0-1-any.pkg.tar.zst
+sudo pacman -U ./ame-toolkit-2.0.2-1-any.pkg.tar.zst
 ```
 
 ### Run from source
