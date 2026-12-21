@@ -765,7 +765,7 @@ def run_jobs_cli(args):
     from .core import jobtracker as jt
 
     cmd = args.jobs_cmd
-    if cmd in ("list", "stats", "export"):
+    if cmd in ("list", "stats", "export", "ghost-stale"):
         applied_days, interview_days = _load_job_thresholds()
     if cmd == "add":
         try:
@@ -820,10 +820,25 @@ def run_jobs_cli(args):
             resume_version=args.resume,
             search=args.search or "",
             ghosted_only=args.ghosted,
+            sort=args.sort,
             applied_days=applied_days,
             interview_days=interview_days,
             flags=flags,
         )
+        if args.json:
+            from dataclasses import asdict
+            import json
+
+            payload = []
+            for app in filtered:
+                entry = asdict(app)
+                flag = flags[app.id]
+                entry["days_silent"] = flag.days_silent
+                entry["likely_ghosted"] = flag.likely_ghosted
+                entry["overdue_followup"] = flag.overdue_followup
+                payload.append(entry)
+            print(json.dumps(payload, indent=2))
+            return 0
         if not filtered:
             print("No matching job applications.")
             return 0
@@ -867,14 +882,33 @@ def run_jobs_cli(args):
 
     if cmd == "update":
         changes = {}
-        if args.status is not None:
-            changes["status"] = args.status
-        if args.follow_up is not None:
+        field_map = (
+            ("company", "company"),
+            ("role", "role"),
+            ("platform", "platform"),
+            ("setup", "work_setup"),
+            ("location", "location"),
+            ("shift", "shift"),
+            ("salary", "salary_range"),
+            ("url", "job_url"),
+            ("contact", "contact"),
+            ("resume", "resume_version"),
+            ("resume_path", "resume_path"),
+            ("applied", "applied_at"),
+            ("last_contact", "last_contact_at"),
+            ("status", "status"),
+            ("notes", "notes"),
+        )
+        for arg_name, field_name in field_map:
+            value = getattr(args, arg_name)
+            if value is not None:
+                changes[field_name] = value
+        if args.clear_follow_up:
+            changes["follow_up_at"] = None
+        elif args.follow_up is not None:
             changes["follow_up_at"] = args.follow_up
-        if args.notes is not None:
-            changes["notes"] = args.notes
         if not changes:
-            raise ValueError("Specify at least one field to update (--status, --follow-up, or --notes).")
+            raise ValueError("Specify at least one field to update (e.g. --status, --follow-up, --clear-follow-up, or --notes).")
         app = jt.update_application(args.id, **changes)
         print(f"Updated #{app.id}: {app.company} — {app.role} [{app.status}]")
         return 0
@@ -920,6 +954,43 @@ def run_jobs_cli(args):
             applied_days=applied_days, interview_days=interview_days,
         )
         print(f"Exported {len(apps)} application(s) -> {saved}")
+        return 0
+
+    if cmd == "import":
+        summary = jt.import_jobs_json(args.file, apply=args.apply)
+        for warning in summary.warnings:
+            print(f"Warning: {warning}", file=sys.stderr)
+        verb = "Imported" if summary.applied else "Preview"
+        print(
+            f"{verb}: {summary.added} added ({summary.events_added} event(s)), "
+            f"{summary.skipped} duplicate(s) skipped, {summary.invalid} invalid "
+            f"out of {summary.total}."
+        )
+        if not args.apply:
+            print("Preview only. Use --apply to import. Nothing changed.")
+        return 0
+
+    if cmd == "ghost-stale":
+        apps = jt.list_applications()
+        stale = [
+            f for f in jt.detect_followups(apps, applied_days=applied_days, interview_days=interview_days)
+            if f.likely_ghosted
+        ]
+        if not stale:
+            print("No stale applications above your ghost thresholds.")
+            return 0
+        for flag in stale:
+            app = flag.application
+            print(f"#{app.id}\t{app.company}\t{app.role}\t{app.status}\t{flag.days_silent}d silent")
+        if not args.apply:
+            print(f"Preview: {len(stale)} stale application(s). Use --apply to mark as Ghosted.")
+            return 0
+        updated = jt.mark_status_batch(
+            [f.application.id for f in stale],
+            "Ghosted",
+            detail="Marked Ghosted via CLI batch triage",
+        )
+        print(f"Marked {len(updated)} application(s) as Ghosted.")
         return 0
     return 0
 
@@ -1261,6 +1332,8 @@ def main(argv=None):
     j_ls.add_argument("--resume", default=None)
     j_ls.add_argument("--ghosted", action="store_true")
     j_ls.add_argument("--search", default="")
+    j_ls.add_argument("--sort", choices=("urgent", "newest", "oldest", "most_silent"), default="newest")
+    j_ls.add_argument("--json", action="store_true", help="Print machine-readable JSON output")
     j_ls.set_defaults(run=run_jobs_cli)
 
     j_show = jobs_sub.add_parser("show", help="Show application details and timeline")
@@ -1269,8 +1342,23 @@ def main(argv=None):
 
     j_upd = jobs_sub.add_parser("update", help="Update an application")
     j_upd.add_argument("id", type=positive)
+    j_upd.add_argument("--company", default=None)
+    j_upd.add_argument("--role", default=None)
+    j_upd.add_argument("--platform", default=None)
+    j_upd.add_argument("--setup", default=None)
+    j_upd.add_argument("--location", default=None)
+    j_upd.add_argument("--shift", default=None)
+    j_upd.add_argument("--salary", default=None)
+    j_upd.add_argument("--url", default=None)
+    j_upd.add_argument("--contact", default=None)
+    j_upd.add_argument("--resume", default=None)
+    j_upd.add_argument("--resume-path", dest="resume_path", default=None)
+    j_upd.add_argument("--applied", default=None)
+    j_upd.add_argument("--last-contact", dest="last_contact", default=None)
     j_upd.add_argument("--status", default=None)
-    j_upd.add_argument("--follow-up", dest="follow_up", default=None)
+    fu_group = j_upd.add_mutually_exclusive_group()
+    fu_group.add_argument("--follow-up", dest="follow_up", default=None)
+    fu_group.add_argument("--clear-follow-up", dest="clear_follow_up", action="store_true")
     j_upd.add_argument("--notes", default=None)
     j_upd.set_defaults(run=run_jobs_cli)
 
@@ -1297,5 +1385,14 @@ def main(argv=None):
     j_exp.add_argument("file", type=Path)
     j_exp.add_argument("--format", choices=("csv", "json", "md"), required=True)
     j_exp.set_defaults(run=run_jobs_cli)
+
+    j_imp = jobs_sub.add_parser("import", help="Preview or import an ame-sync-v1 JSON export")
+    j_imp.add_argument("file", type=Path)
+    j_imp.add_argument("--apply", action="store_true", help="Write imported records instead of previewing")
+    j_imp.set_defaults(run=run_jobs_cli)
+
+    j_ghost = jobs_sub.add_parser("ghost-stale", help="Preview or mark stale active applications as Ghosted")
+    j_ghost.add_argument("--apply", action="store_true", help="Mark listed stale applications as Ghosted")
+    j_ghost.set_defaults(run=run_jobs_cli)
 
     return dispatch(parser, args_list)

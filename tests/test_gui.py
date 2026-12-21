@@ -1970,3 +1970,112 @@ class WindowTests(TemporaryHome):
         page._filter_buttons["Closed"].emit("clicked")
         self.wait(lambda: "Notes Co" in self.page_text(page.pipeline_list))
         self.assertEqual(page.pipeline_list.get_model().get_n_items(), 1)
+
+    def test_job_tracker_inspector_copy_preserve_scroll_and_custom_platform(self):
+        from gi.repository import Adw, Gtk
+        from ame_toolkit.core import jobtracker as jt
+
+        app = jt.add_application(
+            "Inspector Co", "SOC Analyst",
+            contact="sec@inspector.test",
+            job_url="https://example.com/soc",
+            salary_range="45k-55k",
+            notes="Selectable detail check",
+        )
+        self.window.set_default_size(1100, 760)
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+        page.reload()
+
+        # Select app into wide inspector
+        page._select_application(app)
+        self.wait(lambda: page.inspector_pane.get_visible())
+        body_before = page.inspector_scroll.get_child()
+        self.assertIn("Copy Contact", self.page_text(page.inspector_pane))
+        self.assertIn("Copy Job Link", self.page_text(page.inspector_pane))
+        selectable_notes = [
+            lbl for lbl in self.widgets(page.inspector_pane, Gtk.Label)
+            if lbl.get_text() == "Selectable detail check"
+        ]
+        self.assertTrue(selectable_notes and selectable_notes[0].get_selectable())
+
+        # Inline timeline note does NOT rebuild/teardown the inspector body
+        note_entry = next(
+            e for e in self.widgets(page.inspector_pane, Gtk.Entry)
+            if "timeline note" in (e.get_placeholder_text() or "").lower()
+        )
+        note_entry.set_text("Kept inspector widget alive")
+        self.click(page.inspector_pane, "Add")
+        self.wait(lambda: any(e.event_type == "note" for e in jt.list_events(app.id)))
+        self.assertIs(page.inspector_scroll.get_child(), body_before)
+
+        # Import button is exposed in header
+        self.assertIn("Import…", self.page_text(page))
+
+        # Custom platform field works in Add dialog when Other is chosen
+        page.open_add_dialog()
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dlg = self.window.get_visible_dialog()
+        rows = {r.get_title(): r for r in self.widgets(dlg, Adw.EntryRow)}
+        rows["Company *"].set_text("CustomPlat Co")
+        rows["Role *"].set_text("IT Specialist")
+        plat_combo = next(r for r in self.widgets(dlg, Adw.ComboRow) if r.get_title() == "Platform")
+        plat_combo.set_selected(list(jt.PLATFORMS).index("Other"))
+        self.wait(lambda: rows["Custom Platform"].get_visible())
+        rows["Custom Platform"].set_text("Wellfound")
+        self.click(dlg, "Add")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        saved = [a for a in jt.list_applications() if a.company == "CustomPlat Co"]
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0].platform, "Wellfound")
+
+    def test_job_tracker_undo_preserves_last_contact_enter_and_rapid_resize(self):
+        from datetime import date
+        from gi.repository import Gdk
+        from ame_toolkit.core import jobtracker as jt
+
+        today = date(2026, 1, 20)
+        stale = jt.add_application(
+            "Stale Screening Co", "IT Support",
+            status="Screening", applied_at="2026-01-01", last_contact_at="2026-01-01", today=today,
+        )
+        self.window.set_default_size(1100, 760)
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+        page._today_override = today
+        page.reload()
+
+        # Quick status change to Ghosted followed by undo restores both status and last_contact_at
+        page._quick_status(stale.id, "Ghosted")
+        self.assertEqual(jt.get_application(stale.id).status, "Ghosted")
+        page._undo_statuses({stale.id: (stale.status, stale.last_contact_at)})
+        restored = jt.get_application(stale.id)
+        self.assertEqual(restored.status, "Screening")
+        self.assertEqual(restored.last_contact_at, "2026-01-01")
+        flag = jt.detect_followups([restored], today=today)[0]
+        self.assertTrue(flag.likely_ghosted)
+        self.assertEqual(flag.days_silent, 19)
+
+        # Rapid wide -> narrow -> wide allocate does not freeze _wide_mode at False
+        from unittest.mock import patch
+        page._select_application(restored)
+        self.wait(lambda: page.inspector_pane.get_visible())
+        with patch.object(self.window, "get_width", return_value=600):
+            page.do_size_allocate(600, 700, -1)
+        with patch.object(self.window, "get_width", return_value=1100):
+            page.do_size_allocate(1100, 700, -1)
+        self.wait(lambda: page._layout_sync_idle is None)
+        self.assertTrue(page._wide_mode)
+        self.assertTrue(page.inspector_pane.get_visible())
+
+        # Narrow mode + Enter opens detail dialog for selected row
+        page._wide_mode = False
+        page.inspector_pane.set_visible(False)
+        page._selected_app_id = stale.id
+        self.window.set_focus(None)
+        with patch.object(self.window, "get_width", return_value=700):
+            opened = page._on_page_key(None, Gdk.KEY_Return, 0, Gdk.ModifierType(0))
+            self.assertTrue(opened)
+            self.wait(lambda: self.window.get_visible_dialog() is not None)
+        self.assertIn("Stale Screening Co", self.window.get_visible_dialog().get_title())
+        self.window.get_visible_dialog().force_close()

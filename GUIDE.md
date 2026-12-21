@@ -103,14 +103,16 @@ Built-in workflows (`prepare-resume`, `share-photos-safely`, `submit-schoolwork`
 
 ### Job Tracker (`ame jobs`)
 - `ame jobs add COMPANY ROLE [--platform ...] [--setup ...] [--location ...] [--shift ...] [--salary ...] [--url ...] [--contact ...] [--resume ...] [--resume-path ...] [--status ...] [--applied YYYY-MM-DD] [--follow-up YYYY-MM-DD] [--notes ...]`
-- `ame jobs list [--status ...] [--platform ...] [--resume ...] [--ghosted] [--search TEXT]`
+- `ame jobs list [--status ...] [--platform ...] [--resume ...] [--ghosted] [--search TEXT] [--sort urgent|newest|oldest|most_silent] [--json]`
 - `ame jobs show ID`
-- `ame jobs update ID [--status ...] [--follow-up YYYY-MM-DD] [--notes ...]`
+- `ame jobs update ID [--company ...] [--role ...] [--platform ...] [--setup ...] [--location ...] [--shift ...] [--salary ...] [--url ...] [--contact ...] [--resume ...] [--resume-path ...] [--applied YYYY-MM-DD] [--last-contact YYYY-MM-DD] [--status ...] [--follow-up YYYY-MM-DD | --clear-follow-up] [--notes ...]`
 - `ame jobs followup ID [--note ...] [--next-follow-up YYYY-MM-DD]`
 - `ame jobs note ID TEXT`
+- `ame jobs ghost-stale [--apply]`
 - `ame jobs delete ID [--yes]`
 - `ame jobs stats`
 - `ame jobs export FILE --format csv|json|md`
+- `ame jobs import FILE [--apply]`
 
 Applications and timeline events live in `$XDG_DATA_HOME/ame-toolkit/jobs.sqlite3`, which is created only after the first application is saved. Silence thresholds for likely-ghosted detection (`job_ghost_applied_days=14`, `job_ghost_interview_days=10`, valid range `1..365`) persist in preferences. Exports write atomically without overwriting existing files, neutralize CSV formulas, escape Markdown table cells, and emit `ame-sync-v1` JSON.
 

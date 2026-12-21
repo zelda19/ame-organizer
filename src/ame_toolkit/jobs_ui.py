@@ -12,6 +12,7 @@ from .widgets import (
     actions,
     button,
     clear,
+    copy_text,
     empty_state,
     inset,
     label,
@@ -376,10 +377,13 @@ class JobTracker(Page):
 
         add_btn = Gtk.Button(label="+ Add Application", css_classes=["wb-btn-amber", "job-header-btn"], valign=Gtk.Align.CENTER)
         add_btn.connect("clicked", lambda _: self.open_add_dialog())
+        import_btn = Gtk.Button(label="Import…", css_classes=["wb-btn-outline", "job-header-btn"], valign=Gtk.Align.CENTER)
+        import_btn.connect("clicked", lambda _: self.open_import_dialog())
         export_btn = Gtk.Button(label="Export…", css_classes=["wb-btn-outline", "job-header-btn"], valign=Gtk.Align.CENTER)
         export_btn.connect("clicked", lambda _: self.open_export_dialog())
-        header_actions = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        header_actions = Adw.WrapBox(child_spacing=6, line_spacing=6, valign=Gtk.Align.CENTER)
         header_actions.append(add_btn)
+        header_actions.append(import_btn)
         header_actions.append(export_btn)
         header.append(header_actions)
         self.body.append(header)
@@ -404,7 +408,23 @@ class JobTracker(Page):
         self.add_controller(keys)
 
         self._width_handler = window.connect("notify::default-width", lambda *_: self._sync_inspector_mode())
+        self._wide_mode: bool | None = None
+        self._layout_sync_idle: int | None = None
         self.connect("destroy", self._on_destroy)
+
+    def do_size_allocate(self, width: int, height: int, baseline: int):
+        Gtk.ScrolledWindow.do_size_allocate(self, width, height, baseline)
+        win_w = self.window.get_width() or width
+        wide = win_w >= INSPECTOR_BREAKPOINT_PX
+        if wide != self._wide_mode:
+            self._wide_mode = wide
+            if self._layout_sync_idle is None:
+                def sync():
+                    self._layout_sync_idle = None
+                    self._sync_inspector_mode()
+                    return False
+
+                self._layout_sync_idle = GLib.idle_add(sync)
 
     def _is_wide(self) -> bool:
         w = self.window.get_width() or self.window.get_default_size()[0]
@@ -585,7 +605,7 @@ class JobTracker(Page):
             spin = Gtk.SpinButton.new_with_range(1, 365, 1)
             spin.set_halign(Gtk.Align.START)
             spin.set_value(value)
-            spin.update_relation([Gtk.AccessibleRelation.LABELLED_BY], [[text]])
+            spin.update_property([Gtk.AccessibleProperty.LABEL], [title])
             spin.connect("value-changed", self._on_threshold_changed)
             field.append(spin)
             controls.append(field)
@@ -656,14 +676,16 @@ class JobTracker(Page):
         for card in (platform_card, resume_card, setup_card):
             box.append(card)
 
-        export_card, export_body = _panel("Export Data")
+        export_card, export_body = _panel("Import & Export Data")
+        import_json = Gtk.Button(label="Import JSON…", tooltip_text="Restore from ame-sync-v1 JSON", css_classes=["wb-btn-outline"])
+        import_json.connect("clicked", lambda _: self.open_import_dialog())
         export_csv = Gtk.Button(label="Export CSV", css_classes=["wb-btn-outline"])
         export_csv.connect("clicked", lambda _: self.export_to("csv"))
         export_md = Gtk.Button(label="Export Markdown", css_classes=["wb-btn-outline"])
         export_md.connect("clicked", lambda _: self.export_to("md"))
         export_json = Gtk.Button(label="Export JSON", tooltip_text="ame-sync-v1", css_classes=["wb-btn-amber"])
         export_json.connect("clicked", lambda _: self.export_to("json"))
-        export_body.append(actions(export_csv, export_md, export_json))
+        export_body.append(actions(import_json, export_csv, export_md, export_json))
         box.append(export_card)
 
         box.set_margin_end(4)
@@ -671,6 +693,9 @@ class JobTracker(Page):
         return _scroll(box)
 
     def _on_destroy(self, *_):
+        if self._layout_sync_idle is not None:
+            GLib.source_remove(self._layout_sync_idle)
+            self._layout_sync_idle = None
         if self._search_timer is not None:
             GLib.source_remove(self._search_timer)
             self._search_timer = None
@@ -712,6 +737,14 @@ class JobTracker(Page):
             if keyval in (Gdk.KEY_Up, Gdk.KEY_k, Gdk.KEY_K):
                 self._move_selection(-1)
                 return True
+            if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not isinstance(
+                focus, (Gtk.Button, Gtk.MenuButton, Gtk.ToggleButton, Gtk.DropDown)
+            ):
+                if self._selected_app_id is not None:
+                    current = next((a for a in self.apps if a.id == self._selected_app_id), None)
+                    if current is not None:
+                        self._select_application(current, open_modal_if_narrow=True)
+                        return True
         return False
 
     def _move_selection(self, delta: int):
@@ -726,14 +759,24 @@ class JobTracker(Page):
         idx = max(0, min(len(ids) - 1, idx))
         target = visible[idx]
         self._select_application(target, open_modal_if_narrow=False)
+        self.pipeline_list.scroll_to(idx, Gtk.ListScrollFlags.NONE, None)
 
     def _on_pipeline_scrolled(self, adj):
         scrolled = adj.get_value() > 160
         self.top_btn.set_visible(scrolled and self._page_size == 0)
 
     def _sync_inspector_mode(self):
-        if not self._is_wide() and self.inspector_pane.get_visible():
-            self.inspector_pane.set_visible(False)
+        if not self._is_wide():
+            if self.inspector_pane.get_visible():
+                self.inspector_pane.set_visible(False)
+        elif (
+            self._selected_app_id is not None
+            and not self.inspector_pane.get_visible()
+            and self.views.get_visible_child_name() == "pipeline"
+        ):
+            current = next((a for a in self.apps if a.id == self._selected_app_id), None)
+            if current is not None:
+                self._show_inspector(current)
 
     def close_inspector(self):
         self._selected_app_id = None
@@ -798,7 +841,7 @@ class JobTracker(Page):
             return
         self.reload()
 
-    def reload(self):
+    def reload(self, *, refresh_inspector: bool = True):
         """Read-only load from SQLite. Creates no database file when empty."""
         try:
             self.apps, self.events = jt.read_snapshot()
@@ -811,7 +854,7 @@ class JobTracker(Page):
             self._selected_app_id = None
             self.inspector_pane.set_visible(False)
         self._render_all()
-        if self.inspector_pane.get_visible() and self._selected_app_id is not None:
+        if refresh_inspector and self.inspector_pane.get_visible() and self._selected_app_id is not None:
             current = next((a for a in self.apps if a.id == self._selected_app_id), None)
             if current is not None:
                 self._show_inspector(current)
@@ -1247,16 +1290,47 @@ class JobTracker(Page):
             return
 
         def run():
+            previous_snapshots = {
+                a.id: (a.status, a.last_contact_at)
+                for a in self.apps
+                if a.id in ids and a.status != "Ghosted"
+            }
             try:
                 jt.mark_status_batch(ids, "Ghosted", detail="Marked Ghosted via batch triage", today=self._ref_today())
             except (sqlite3.Error, OSError, ValueError) as error:
                 self.window.error(str(error))
                 return
             self._selected_followups.difference_update(ids)
-            self.window.toast(f"Marked {len(ids)} application(s) as Ghosted.")
+            self._toast_with_undo(
+                f"Marked {len(ids)} application(s) as Ghosted.",
+                lambda prev=previous_snapshots: self._undo_statuses(prev),
+            )
             self.reload()
 
         self.window.confirm(heading, body, "Mark Ghosted", run, destructive=True)
+
+    def _toast_with_undo(self, message: str, on_undo):
+        toast = Adw.Toast(title=message, use_markup=False, button_label="Undo")
+        toast.connect("button-clicked", lambda _: on_undo())
+        self.window.overlay.add_toast(toast)
+
+    def _undo_statuses(self, previous_snapshots: dict[int, tuple[str, str]]):
+        if not previous_snapshots:
+            return
+        try:
+            for app_id, (old_status, old_last_contact) in previous_snapshots.items():
+                jt.update_application(
+                    app_id,
+                    status=old_status,
+                    last_contact_at=old_last_contact,
+                    status_detail=f"Reverted to {old_status}",
+                    today=self._ref_today(),
+                )
+        except (sqlite3.Error, OSError, ValueError) as error:
+            self.window.error(str(error))
+            return
+        self.window.toast("Status change undone.")
+        self.reload()
 
     def _quick_followup(self, app_id: int, note: str = ""):
         try:
@@ -1268,12 +1342,19 @@ class JobTracker(Page):
         self.reload()
 
     def _quick_status(self, app_id: int, status: str):
+        previous = next(((a.status, a.last_contact_at) for a in self.apps if a.id == app_id), None)
         try:
             jt.update_status(app_id, status, today=self._ref_today())
         except (sqlite3.Error, OSError, ValueError) as error:
             self.window.error(str(error))
             return
-        self.window.toast(f"Status updated to {status}.")
+        if previous and previous[0] != status:
+            self._toast_with_undo(
+                f"Status updated to {status}.",
+                lambda aid=app_id, prev=previous: self._undo_statuses({aid: prev}),
+            )
+        else:
+            self.window.toast(f"Status updated to {status}.")
         self.reload()
 
     def _render_stats(self, stats: jt.JobStats):
@@ -1405,6 +1486,12 @@ class JobTracker(Page):
 
         meta_group = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
         platform_row, platform_opts = _combo_row("Platform", jt.PLATFORMS, existing.platform if existing else "JobStreet")
+        custom_platform_row = _entry_row("Custom Platform", "")
+        custom_platform_row.set_visible(_combo_value(platform_row, platform_opts) == "Other")
+        platform_row.connect(
+            "notify::selected",
+            lambda *_: custom_platform_row.set_visible(_combo_value(platform_row, platform_opts) == "Other"),
+        )
         setup_row, setup_opts = _combo_row("Work Setup", jt.WORK_SETUPS, existing.work_setup if existing else "Onsite")
         status_row, status_opts = _combo_row("Status", jt.STATUSES, existing.status if existing else "Applied")
         shift_row, shift_opts = _combo_row("Shift", jt.SHIFTS, existing.shift if existing else "Unspecified")
@@ -1476,7 +1563,7 @@ class JobTracker(Page):
         resume_pick_row.add_suffix(resume_actions)
 
         for r in (
-            platform_row, setup_row, status_row, shift_row, applied_row,
+            platform_row, custom_platform_row, setup_row, status_row, shift_row, applied_row,
             followup_row, location_row, salary_row, url_row, contact_row,
             resume_ver_row, resume_pick_row,
         ):
@@ -1550,10 +1637,15 @@ class JobTracker(Page):
         def submit():
             comp = company_row.get_text().strip()
             role = role_row.get_text().strip()
+            chosen_platform = _combo_value(platform_row, platform_opts)
+            if chosen_platform == "Other":
+                custom_plat = custom_platform_row.get_text().strip()
+                if custom_plat:
+                    chosen_platform = custom_plat
             kwargs = dict(
                 company=comp,
                 role=role,
-                platform=_combo_value(platform_row, platform_opts),
+                platform=chosen_platform,
                 work_setup=_combo_value(setup_row, setup_opts),
                 status=_combo_value(status_row, status_opts),
                 shift=_combo_value(shift_row, shift_opts),
@@ -1627,7 +1719,7 @@ class JobTracker(Page):
                 return
             current[0] = updated
             self.window.toast("Follow-up date updated." if new_iso else "Follow-up date cleared.")
-            self.reload()
+            self.reload(refresh_inspector=False)
 
         fu_row_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
         fu_edit_row = Adw.ActionRow(title="Follow-Up Date", use_markup=False)
@@ -1643,13 +1735,21 @@ class JobTracker(Page):
         head.append(fu_row_box)
 
         if app.salary_range:
-            head.append(label(f"Salary: {app.salary_range}", "caption"))
+            sal_lbl = label(f"Salary: {app.salary_range}", "caption")
+            sal_lbl.set_selectable(True)
+            head.append(sal_lbl)
         if app.contact:
-            head.append(label(f"Contact: {app.contact}", "caption"))
+            con_lbl = label(f"Contact: {app.contact}", "caption")
+            con_lbl.set_selectable(True)
+            head.append(con_lbl)
         if app.resume_version:
-            head.append(label(f"Resume: {app.resume_version}", "caption"))
+            res_lbl = label(f"Resume: {app.resume_version}", "caption")
+            res_lbl.set_selectable(True)
+            head.append(res_lbl)
         if app.notes:
-            head.append(label(app.notes, "caption"))
+            notes_lbl = label(app.notes, "caption")
+            notes_lbl.set_selectable(True)
+            head.append(notes_lbl)
         body.append(head)
 
         # Quick stage buttons
@@ -1685,10 +1785,17 @@ class JobTracker(Page):
             open_cv = Gtk.Button(label="Open Resume", css_classes=["wb-btn-outline", "job-triage-btn"])
             open_cv.connect("clicked", lambda _: open_path(self.window, Path(current[0].resume_path)))
             act_wrap.append(open_cv)
+        if app.contact:
+            copy_contact = Gtk.Button(label="Copy Contact", css_classes=["wb-btn-outline", "job-triage-btn"])
+            copy_contact.connect("clicked", lambda _: copy_text(self.window, current[0].contact, "Copied contact."))
+            act_wrap.append(copy_contact)
         if app.job_url:
             open_url = Gtk.Button(label="Open Job Link", css_classes=["wb-btn-outline", "job-triage-btn"])
             open_url.connect("clicked", lambda _: self._open_job_url(current[0].job_url))
             act_wrap.append(open_url)
+            copy_url = Gtk.Button(label="Copy Job Link", css_classes=["wb-btn-outline", "job-triage-btn"])
+            copy_url.connect("clicked", lambda _: copy_text(self.window, current[0].job_url, "Copied job link."))
+            act_wrap.append(copy_url)
         if not in_dialog:
             del_btn = Gtk.Button(label="Delete", css_classes=["wb-btn-outline", "job-triage-btn"])
             del_btn.connect("clicked", lambda _: self.window.confirm(
@@ -1721,7 +1828,9 @@ class JobTracker(Page):
             item = vertical(2)
             item.add_css_class("job-timeline-item")
             item.append(Gtk.Label(label=ev.created_at[:10], xalign=0, css_classes=["job-age-text"]))
-            item.append(label(ev.detail or ev.event_type, "caption"))
+            detail_lbl = label(ev.detail or ev.event_type, "caption")
+            detail_lbl.set_selectable(True)
+            item.append(detail_lbl)
             tl_events_box.append(item)
 
         tl_empty_label: list[Gtk.Widget | None] = [None]
@@ -1752,7 +1861,7 @@ class JobTracker(Page):
             append_event_item(ev)
             tl_note_entry.set_text("")
             self.window.toast("Note added to timeline.")
-            self.reload()
+            self.reload(refresh_inspector=False)
 
         tl_note_btn.connect("clicked", add_timeline_note)
         tl_note_entry.connect("activate", add_timeline_note)
@@ -1808,6 +1917,47 @@ class JobTracker(Page):
     def _delete_and_close(self, dialog: Adw.Dialog, app_id: int):
         if self._delete_app(app_id):
             dialog.force_close()
+
+    def open_import_dialog(self):
+        dialog = Gtk.FileDialog(title="Import Job Applications (ame-sync-v1 JSON)")
+
+        def selected(dlg, result):
+            try:
+                file = dlg.open_finish(result)
+            except GLib.Error as error:
+                if not error.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self.window.error(str(error))
+                return
+            src = file.get_path()
+            if src is None:
+                self.window.error("Choose a local JSON file on this computer.")
+                return
+            path = Path(src)
+            try:
+                preview = jt.import_jobs_json(path, apply=False)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                self.window.error(str(error))
+                return
+            body = (
+                f"{preview.added} new application(s) ({preview.events_added} event(s)) will be imported.\n"
+                f"{preview.skipped} duplicate(s) skipped · {preview.invalid} invalid row(s)."
+            )
+            if preview.added == 0:
+                self.window.toast(f"Nothing new to import ({preview.skipped} duplicate(s), {preview.invalid} invalid).")
+                return
+
+            def apply_import():
+                try:
+                    done = jt.import_jobs_json(path, apply=True)
+                except (OSError, ValueError, sqlite3.Error) as error:
+                    self.window.error(str(error))
+                    return
+                self.window.toast(f"Imported {done.added} application(s) ({done.events_added} event(s)).")
+                self.reload()
+
+            self.window.confirm("Import Job Applications?", body, "Import", apply_import)
+
+        dialog.open(self.window, None, selected)
 
     def open_export_dialog(self):
         dialog = Adw.Dialog(title="Export Job Applications", content_width=360)

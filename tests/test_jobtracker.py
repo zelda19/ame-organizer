@@ -541,6 +541,201 @@ class JobTrackerCoreTests(Sandbox):
         closed_after = jt.filter_applications(jt.list_applications(), status="Closed", today=today)
         self.assertEqual({a.id for a in closed_after}, {closed_rej.id, closed_wd.id, stale.id, fresh.id})
 
+    def test_job_url_validation_on_write_and_dir_mode_tightening(self):
+        # Unsafe URLs rejected on add and update
+        for bad_url in ("javascript:alert(1)", "file:///etc/passwd", "https://", "http://[bad"):
+            with self.assertRaisesRegex(ValueError, "http:// or https://"):
+                jt.add_application("BadURL Co", "IT", job_url=bad_url)
+        self.assertFalse(jt.jobs_path().exists())
+
+        app = jt.add_application("GoodURL Co", "IT", job_url="https://example.com/jobs/1")
+        self.assertEqual(app.job_url, "https://example.com/jobs/1")
+        with self.assertRaisesRegex(ValueError, "http:// or https://"):
+            jt.update_application(app.id, job_url="javascript:evil()")
+        self.assertEqual(jt.get_application(app.id).job_url, "https://example.com/jobs/1")
+
+        # Empty URL is allowed on add and update (clears URL)
+        cleared = jt.update_application(app.id, job_url="")
+        self.assertEqual(cleared.job_url, "")
+
+        # Existing overly permissive parent directory is tightened to 0o700 on write
+        os.chmod(jt.jobs_path().parent, 0o755)
+        self.assertEqual(jt.jobs_path().parent.stat().st_mode & 0o777, 0o755)
+        jt.add_application("Tighten Co", "IT")
+        self.assertEqual(jt.jobs_path().parent.stat().st_mode & 0o777, 0o700)
+
+    def test_reverted_misclick_does_not_inflate_reply_stats(self):
+        ref = date(2026, 2, 10)
+        # Mis-clicked Screening then reverted back to Applied
+        reverted = jt.add_application("Oops Co", "IT", applied_at="2026-02-01", today=ref)
+        jt.update_status(reverted.id, "Screening", today=date(2026, 2, 2))
+        jt.update_status(reverted.id, "Applied", today=date(2026, 2, 2))
+
+        stats = jt.compute_stats(jt.list_applications(), jt.list_events(), today=ref)
+        self.assertEqual(stats.replied, 0)
+        self.assertEqual(stats.response_rate, 0.0)
+        self.assertIsNone(stats.avg_days_to_reply)
+
+        # Later real reply uses the post-revert transition date
+        jt.update_status(reverted.id, "Interview", today=date(2026, 2, 7))
+        stats = jt.compute_stats(jt.list_applications(), jt.list_events(), today=ref)
+        self.assertEqual(stats.replied, 1)
+        self.assertEqual(stats.interviewed_ever, 1)
+        self.assertEqual(stats.response_rate, 100.0)
+        self.assertEqual(stats.avg_days_to_reply, 6.0)
+
+        # App added by mistake as Screening then reverted to Applied does not stay counted as replied
+        wrong_init = jt.add_application("WrongInit Co", "IT", status="Screening", applied_at="2026-02-01", today=ref)
+        jt.update_status(wrong_init.id, "Applied", today=date(2026, 2, 2))
+        stats_after = jt.compute_stats([jt.get_application(wrong_init.id)], jt.list_events(wrong_init.id), today=ref)
+        self.assertEqual(stats_after.replied, 0)
+        self.assertEqual(stats_after.response_rate, 0.0)
+        self.assertIsNone(stats_after.avg_days_to_reply)
+
+    def test_import_jobs_json_round_trip_dedupe_and_validation(self):
+        a1 = jt.add_application(
+            "Alpha Co", "IT Support", platform="LinkedIn", job_url="https://example.com/1",
+            contact="hr@alpha.test", applied_at="2026-01-10", today=date(2026, 1, 10),
+        )
+        jt.update_status(a1.id, "Interview", today=date(2026, 1, 15))
+        jt.add_note_event(a1.id, "Technical round", today=date(2026, 1, 16))
+        a2 = jt.add_application("Beta Co", "SOC Analyst", applied_at="2026-01-12", today=date(2026, 1, 12))
+
+        export_path = self.downloads / "roundtrip.json"
+        jt.export_jobs_json(jt.list_applications(), jt.list_events(), export_path)
+
+        # Reset DB cleanly to test fresh import
+        jt.jobs_path().unlink()
+        self.assertFalse(jt.jobs_path().exists())
+
+        # Dry-run creates no DB
+        preview = jt.import_jobs_json(export_path, apply=False)
+        self.assertFalse(preview.applied)
+        self.assertEqual((preview.total, preview.added, preview.skipped, preview.invalid), (2, 2, 0, 0))
+        self.assertEqual(preview.events_added, 4)  # a1: 3 events, a2: 1 event
+        self.assertFalse(jt.jobs_path().exists())
+
+        # Apply imports everything and remaps events cleanly
+        done = jt.import_jobs_json(export_path, apply=True)
+        self.assertTrue(done.applied)
+        self.assertEqual((done.added, done.events_added), (2, 4))
+        imported = {a.company: a for a in jt.list_applications()}
+        self.assertEqual(set(imported), {"Alpha Co", "Beta Co"})
+        alpha_events = jt.list_events(imported["Alpha Co"].id)
+        self.assertEqual([e.event_type for e in alpha_events], ["created", "status_change", "note"])
+        self.assertEqual(len(jt.list_events(imported["Beta Co"].id)), 1)
+
+        # Re-importing skips duplicates safely
+        dup_run = jt.import_jobs_json(export_path, apply=True)
+        self.assertEqual((dup_run.added, dup_run.skipped, dup_run.events_added), (0, 2, 0))
+        self.assertEqual(len(jt.list_applications()), 2)
+
+        # Reject bad schema
+        bad_schema = self.downloads / "bad-schema.json"
+        bad_schema.write_text(json.dumps({"schema": "other-v1", "applications": []}))
+        with self.assertRaisesRegex(ValueError, "Unsupported import schema"):
+            jt.import_jobs_json(bad_schema)
+
+        # Mixed valid/invalid payload skips bad URL and bad date rows safely
+        mixed = self.downloads / "mixed.json"
+        mixed.write_text(json.dumps({
+            "schema": jt.SYNC_SCHEMA,
+            "applications": [
+                {"id": 10, "company": "BadURL", "role": "Dev", "applied_at": "2026-01-20", "job_url": "javascript:alert(1)"},
+                {"id": 11, "company": "BadDate", "role": "Dev", "applied_at": "not-a-date"},
+                {"id": 12, "company": "Valid New", "role": "Dev", "applied_at": "2026-01-20"},
+            ],
+            "events": [
+                {"application_id": 12, "event_type": "created", "new_status": "Applied", "detail": "ok", "created_at": "2026-01-20T10:00:00+08:00"},
+            ],
+        }))
+        res = jt.import_jobs_json(mixed, apply=True)
+        self.assertEqual((res.added, res.invalid, res.events_added), (1, 2, 1))
+        self.assertTrue(any(a.company == "Valid New" for a in jt.list_applications()))
+
+        # Malformed field types and duplicate ids in JSON do not crash or misattach events
+        malformed = self.downloads / "malformed.json"
+        malformed.write_text(json.dumps({
+            "schema": jt.SYNC_SCHEMA,
+            "applications": [
+                {"id": 1, "company": 123, "role": "Dev", "applied_at": "2026-01-21"},
+                {"id": [1], "company": "BadId", "role": "Dev", "applied_at": "2026-01-21"},
+                {"id": 50, "company": "BadStatus", "role": "Dev", "status": 42, "applied_at": "2026-01-21"},
+                {"id": 51, "company": "BadDateType", "role": "Dev", "applied_at": 20260121},
+                {"id": 52, "company": "FalsyContact", "role": "Dev", "applied_at": "2026-01-21", "last_contact_at": 0},
+                {"id": 53, "company": "FalsyFollowUp", "role": "Dev", "applied_at": "2026-01-21", "follow_up_at": False},
+                {"id": 77, "company": "First ID77", "role": "Dev", "applied_at": "2026-01-21"},
+                {"id": 77, "company": "Dup ID77", "role": "QA", "applied_at": "2026-01-22"},
+            ],
+            "events": [
+                {"application_id": {"bad": 1}, "event_type": "note", "detail": "x", "created_at": "2026-01-21T10:00:00+08:00"},
+                {"application_id": 77, "event_type": "note", "detail": "belongs to first", "created_at": "2026-01-21T10:00:00+08:00"},
+            ],
+        }))
+        mal_res = jt.import_jobs_json(malformed, apply=True)
+        self.assertEqual((mal_res.added, mal_res.invalid, mal_res.events_added), (1, 7, 1))
+        self.assertFalse(any(a.company in ("FalsyContact", "FalsyFollowUp") for a in jt.list_applications()))
+        first_77 = next(a for a in jt.list_applications() if a.company == "First ID77")
+        self.assertFalse(any(a.company == "Dup ID77" for a in jt.list_applications()))
+        self.assertEqual([e.detail for e in jt.list_events(first_77.id)], ["belongs to first"])
+
+    def test_cli_full_update_sort_json_import_and_ghost_stale(self):
+        from datetime import timedelta
+
+        old_applied = (date.today() - timedelta(days=20)).isoformat()
+        fresh_applied = date.today().isoformat()
+        jt.add_application("Stale CLI Co", "Support", applied_at=old_applied, follow_up_at="2026-12-31")
+        jt.add_application("Fresh CLI Co", "Analyst", applied_at=fresh_applied)
+
+        # Full update parity + --clear-follow-up
+        self.ame(
+            "jobs", "update", "1",
+            "--company", "Updated Co", "--role", "Senior Support",
+            "--platform", "Referral", "--setup", "Remote",
+            "--location", "Cebu", "--shift", "Mid",
+            "--salary", "40k", "--url", "https://example.com/updated",
+            "--contact", "recruiter@updated.test", "--resume", "CV-v2.pdf",
+            "--clear-follow-up",
+        )
+        updated = jt.get_application(1)
+        self.assertEqual(updated.company, "Updated Co")
+        self.assertEqual(updated.role, "Senior Support")
+        self.assertEqual(updated.platform, "Referral")
+        self.assertEqual(updated.work_setup, "Remote")
+        self.assertEqual(updated.location, "Cebu")
+        self.assertEqual(updated.shift, "Mid")
+        self.assertEqual(updated.salary_range, "40k")
+        self.assertEqual(updated.job_url, "https://example.com/updated")
+        self.assertEqual(updated.contact, "recruiter@updated.test")
+        self.assertEqual(updated.resume_version, "CV-v2.pdf")
+        self.assertIsNone(updated.follow_up_at)
+
+        # list --sort urgent --json
+        raw_json = self.ame("jobs", "list", "--sort", "urgent", "--json")
+        rows = json.loads(raw_json)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["company"], "Updated Co")
+        self.assertTrue(rows[0]["likely_ghosted"])
+
+        # ghost-stale preview then apply
+        preview_ghost = self.ame("jobs", "ghost-stale")
+        self.assertIn("Preview: 1 stale", preview_ghost)
+        self.assertEqual(jt.get_application(1).status, "Applied")
+        applied_ghost = self.ame("jobs", "ghost-stale", "--apply")
+        self.assertIn("Marked 1 application(s) as Ghosted", applied_ghost)
+        self.assertEqual(jt.get_application(1).status, "Ghosted")
+
+        # Export -> fresh DB -> CLI import preview -> CLI import --apply
+        exp_path = self.downloads / "cli-sync.json"
+        self.ame("jobs", "export", str(exp_path), "--format", "json")
+        jt.jobs_path().unlink()
+        imp_preview = self.ame("jobs", "import", str(exp_path))
+        self.assertIn("Preview: 2 added", imp_preview)
+        self.assertFalse(jt.jobs_path().exists())
+        imp_done = self.ame("jobs", "import", str(exp_path), "--apply")
+        self.assertIn("Imported: 2 added", imp_done)
+        self.assertEqual(len(jt.list_applications()), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

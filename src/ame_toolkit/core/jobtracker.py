@@ -139,12 +139,29 @@ def jobs_path() -> Path:
     return root / "ame-toolkit/jobs.sqlite3"
 
 
+def _tighten_dir_mode(directory: Path) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise ValueError(f"Unsafe job tracker directory: {directory}") from error
+    try:
+        info = os.fstat(fd)
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+
+
 @contextmanager
 def _database(*, write: bool = False, path: Path | None = None):
     path = path or jobs_path()
     for parent in (path.parent, *path.parent.parents):
         if parent.is_symlink():
             raise ValueError(f"Unsafe job tracker directory: {parent}")
+    if write:
+        _tighten_dir_mode(path.parent)
     for suffix in ("-journal", "-wal", "-shm"):
         sidecar = path.with_name(path.name + suffix)
         try:
@@ -309,6 +326,13 @@ def is_safe_job_url(url: str) -> bool:
     return parts.scheme.lower() in ("http", "https") and bool(parts.netloc)
 
 
+def _validate_job_url(value: str | None) -> str:
+    clean = _clean_text(value, "Job URL")
+    if clean and not is_safe_job_url(clean):
+        raise ValueError("Job URL must be a valid http:// or https:// URL.")
+    return clean
+
+
 def _csv_cell(value: object) -> object:
     if isinstance(value, str):
         stripped = value.lstrip(" \t\r\n")
@@ -364,7 +388,7 @@ def add_application(
     clean_location = _clean_text(location, "Location")
     clean_shift = _clean_text(shift, "Shift") or "Unspecified"
     clean_salary = _clean_text(salary_range, "Salary range")
-    clean_url = _clean_text(job_url, "Job URL")
+    clean_url = _validate_job_url(job_url)
     clean_contact = _clean_text(contact, "Contact")
     clean_resume_path = _clean_text(resume_path, "Resume path")
     clean_resume_ver = _clean_text(resume_version, "Resume version")
@@ -411,6 +435,7 @@ def _add_to_database(insert):
             return insert(db)
 
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    _tighten_dir_mode(path.parent)
     # Publish the first database only after both the application and timeline are committed.
     with TemporaryDirectory(dir=path.parent) as directory:
         temporary = Path(directory) / path.name
@@ -465,7 +490,10 @@ def update_application(app_id: int, *, today: date | str | None = None, **change
             updates["role"] = _clean_text(changes["role"], "Role", required=True)
         for field in _EDITABLE_TEXT:
             if field in changes and changes[field] is not None:
-                updates[field] = _clean_text(changes[field], field.replace("_", " ").capitalize())
+                if field == "job_url":
+                    updates[field] = _validate_job_url(changes[field])
+                else:
+                    updates[field] = _clean_text(changes[field], field.replace("_", " ").capitalize())
         if "resume_path" in updates and updates["resume_path"] and "resume_version" not in updates and not current.resume_version:
             updates["resume_version"] = Path(str(updates["resume_path"])).name
         if "applied_at" in changes and changes["applied_at"] is not None:
@@ -790,7 +818,17 @@ def compute_stats(
         app_events = sorted(events_by_app.get(app.id, ()), key=lambda e: (e.created_at, e.id))
         transitions = [ev for ev in app_events if ev.event_type == "status_change"]
         initial = next((ev.new_status for ev in app_events if ev.event_type == "created"), None)
-        history = {app.status, initial, *(ev.new_status for ev in transitions), *(ev.old_status for ev in transitions)}
+        # Ignore mis-clicked transitions reverted back to Applied (no real reply stood).
+        last_applied_idx = max(
+            (i for i, ev in enumerate(transitions) if ev.new_status == "Applied"),
+            default=-1,
+        )
+        effective_transitions = transitions[last_applied_idx + 1:]
+        history = {app.status, *(ev.new_status for ev in effective_transitions)}
+        if last_applied_idx == -1:
+            history.add(initial)
+        if effective_transitions:
+            history.add(effective_transitions[0].old_status)
         if history & _REPLY_STATUSES:
             replied_ids.add(app.id)
         if history & {"Interview", "Offer"}:
@@ -799,8 +837,8 @@ def compute_stats(
             offer_ids.add(app.id)
 
         # A record created at a later stage establishes a milestone, not the date of its first reply.
-        if initial not in _REPLY_STATUSES:
-            reply = next((ev for ev in transitions if ev.new_status in _REPLY_STATUSES), None)
+        if last_applied_idx >= 0 or initial not in _REPLY_STATUSES:
+            reply = next((ev for ev in effective_transitions if ev.new_status in _REPLY_STATUSES), None)
             if reply and reply.old_status not in _REPLY_STATUSES:
                 delay = date.fromisoformat(reply.created_at[:10]) - date.fromisoformat(app.applied_at)
                 reply_delays.append(max(0, delay.days))
@@ -921,6 +959,258 @@ def export_jobs_json(
         "events": [asdict(ev) for ev in events],
     }
     return _atomic_write_new(destination, json.dumps(payload, indent=2) + "\n", ".json")
+
+
+@dataclass(frozen=True)
+class ImportSummary:
+    total: int
+    added: int
+    skipped: int
+    invalid: int
+    events_added: int
+    warnings: tuple[str, ...]
+    applied: bool
+
+
+def _clean_import_text(value: object, field: str, *, required: bool = False) -> str:
+    if value is None:
+        return _clean_text(None, field, required=required)
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {field}: expected string.")
+    return _clean_text(value, field, required=required)
+
+
+def _normalize_import_id(value: object, field: str) -> int | str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError(f"Invalid {field}: expected integer or string.")
+    return value
+
+
+def _validate_import_date(value: object, field: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {field}: expected YYYY-MM-DD string.")
+    return _validate_date(value, field)
+
+
+def _validate_import_status(value: object, field: str = "status") -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {field}: expected string.")
+    return _validate_status(value)
+
+
+def _validate_event_status(value: object, field: str) -> str | None:
+    if value is None or value == "":
+        return None
+    return _validate_import_status(value, field)
+
+
+def _validate_event_timestamp(value: object) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Event created_at is required.")
+    text = _clean_text(value, "Event timestamp", required=True)
+    if len(text) < 10:
+        raise ValueError(f"Invalid event timestamp '{text}'.")
+    _validate_date(text[:10], "event date")
+    return text
+
+
+def import_jobs_json(source: Path, *, apply: bool = False) -> ImportSummary:
+    src = Path(source)
+    if not src.is_file():
+        raise ValueError(f"Import file not found: {src}")
+    if src.stat().st_size > 20 * 1024 * 1024:
+        raise ValueError("Import file exceeds 20 MB limit.")
+    try:
+        payload = json.loads(src.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Invalid JSON import file: {error}") from None
+
+    if not isinstance(payload, dict) or payload.get("schema") != SYNC_SCHEMA:
+        raise ValueError(f"Unsupported import schema. Expected '{SYNC_SCHEMA}'.")
+    raw_apps = payload.get("applications")
+    raw_events = payload.get("events", [])
+    if not isinstance(raw_apps, list):
+        raise ValueError("Invalid import file: 'applications' must be a list.")
+    if not isinstance(raw_events, list):
+        raise ValueError("Invalid import file: 'events' must be a list.")
+
+    existing = list_applications()
+    seen_keys = {
+        (a.company.strip().casefold(), a.role.strip().casefold(), a.applied_at)
+        for a in existing
+    }
+
+    staged_apps: list[tuple[int | str | None, dict[str, object]]] = []
+    seen_old_ids: set[int | str] = set()
+    skipped = 0
+    invalid = 0
+    warnings: list[str] = []
+    now_ns = time.time_ns()
+
+    for idx, raw in enumerate(raw_apps, start=1):
+        if not isinstance(raw, dict):
+            invalid += 1
+            warnings.append(f"Skipped application #{idx}: not an object.")
+            continue
+        try:
+            old_id = _normalize_import_id(raw.get("id"), "id")
+            if old_id is not None and old_id in seen_old_ids:
+                raise ValueError(f"Duplicate application id '{old_id}' in import file.")
+            company = _clean_import_text(raw.get("company"), "Company", required=True)
+            role = _clean_import_text(raw.get("role"), "Role", required=True)
+            platform = _clean_import_text(raw.get("platform"), "Platform") or "JobStreet"
+            work_setup = _clean_import_text(raw.get("work_setup"), "Work setup") or "Onsite"
+            location = _clean_import_text(raw.get("location"), "Location")
+            shift = _clean_import_text(raw.get("shift"), "Shift") or "Unspecified"
+            salary_range = _clean_import_text(raw.get("salary_range"), "Salary range")
+            raw_url = _clean_import_text(raw.get("job_url"), "Job URL")
+            job_url = _validate_job_url(raw_url)
+            contact = _clean_import_text(raw.get("contact"), "Contact")
+            resume_path = _clean_import_text(raw.get("resume_path"), "Resume path")
+            resume_version = _clean_import_text(raw.get("resume_version"), "Resume version")
+            if resume_path and not resume_version:
+                resume_version = Path(resume_path).name
+            raw_status = raw.get("status")
+            status = _validate_import_status("Applied" if raw_status is None else raw_status)
+            applied_at = _validate_import_date(raw.get("applied_at"), "applied date")
+            last_contact_raw = raw.get("last_contact_at")
+            last_contact_at = (
+                _validate_import_date(last_contact_raw, "last contact date")
+                if last_contact_raw not in (None, "")
+                else applied_at
+            )
+            follow_up_raw = raw.get("follow_up_at")
+            follow_up_at = (
+                _validate_import_date(follow_up_raw, "follow-up date")
+                if follow_up_raw not in (None, "")
+                else None
+            )
+            notes = _clean_import_text(raw.get("notes"), "Notes")
+        except (TypeError, ValueError) as error:
+            invalid += 1
+            warnings.append(f"Skipped application #{idx}: {error}")
+            continue
+
+        dup_key = (company.casefold(), role.casefold(), applied_at)
+        if dup_key in seen_keys:
+            skipped += 1
+            warnings.append(f"Skipped duplicate: {company} — {role} ({applied_at}).")
+            continue
+        seen_keys.add(dup_key)
+        if old_id is not None:
+            seen_old_ids.add(old_id)
+
+        created_ns = raw.get("created_ns")
+        updated_ns = raw.get("updated_ns")
+        if isinstance(created_ns, bool) or not isinstance(created_ns, int) or created_ns <= 0:
+            created_ns = now_ns
+        if isinstance(updated_ns, bool) or not isinstance(updated_ns, int) or updated_ns <= 0:
+            updated_ns = created_ns
+
+        staged_apps.append((
+            old_id,
+            {
+                "company": company,
+                "role": role,
+                "platform": platform,
+                "work_setup": work_setup,
+                "location": location,
+                "shift": shift,
+                "salary_range": salary_range,
+                "job_url": job_url,
+                "contact": contact,
+                "resume_version": resume_version,
+                "resume_path": resume_path,
+                "status": status,
+                "applied_at": applied_at,
+                "last_contact_at": last_contact_at,
+                "follow_up_at": follow_up_at,
+                "notes": notes,
+                "created_ns": created_ns,
+                "updated_ns": updated_ns,
+                "contact_is_inferred": 0 if last_contact_raw not in (None, "") else 1,
+            },
+        ))
+
+    valid_old_ids = {old_id for old_id, _ in staged_apps if old_id is not None}
+    staged_events: list[tuple[int | str, dict[str, object]]] = []
+    for idx, raw_ev in enumerate(raw_events, start=1):
+        if not isinstance(raw_ev, dict):
+            warnings.append(f"Skipped event #{idx}: not an object.")
+            continue
+        try:
+            old_app_id = _normalize_import_id(raw_ev.get("application_id"), "application_id")
+        except ValueError as error:
+            warnings.append(f"Skipped event #{idx}: {error}")
+            continue
+        if old_app_id is None or old_app_id not in valid_old_ids:
+            continue
+        try:
+            ev_type = _clean_import_text(raw_ev.get("event_type"), "Event type", required=True)
+            if ev_type not in EVENT_TYPES:
+                raise ValueError(f"Unsupported event_type '{ev_type}'.")
+            old_status = _validate_event_status(raw_ev.get("old_status"), "old_status")
+            new_status = _validate_event_status(raw_ev.get("new_status"), "new_status")
+            detail = _clean_import_text(raw_ev.get("detail"), "Event detail")
+            created_at = _validate_event_timestamp(raw_ev.get("created_at"))
+        except (TypeError, ValueError) as error:
+            warnings.append(f"Skipped event #{idx}: {error}")
+            continue
+        staged_events.append((
+            old_app_id,
+            {
+                "event_type": ev_type,
+                "old_status": old_status,
+                "new_status": new_status,
+                "detail": detail,
+                "created_at": created_at,
+            },
+        ))
+
+    if not apply or not staged_apps:
+        return ImportSummary(
+            total=len(raw_apps),
+            added=len(staged_apps),
+            skipped=skipped,
+            invalid=invalid,
+            events_added=len(staged_events),
+            warnings=tuple(warnings),
+            applied=bool(apply and not staged_apps),
+        )
+
+    def insert_all(db):
+        id_map: dict[object, int] = {}
+        for old_id, fields in staged_apps:
+            cols = ", ".join(fields.keys())
+            placeholders = ", ".join("?" for _ in fields)
+            cur = db.execute(f"INSERT INTO applications ({cols}) VALUES ({placeholders})", tuple(fields.values()))
+            if old_id is not None:
+                id_map[old_id] = cur.lastrowid
+        events_inserted = 0
+        for old_app_id, ev in staged_events:
+            new_app_id = id_map.get(old_app_id)
+            if new_app_id is None:
+                continue
+            db.execute(
+                "INSERT INTO job_events (application_id, event_type, old_status, new_status, detail, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (new_app_id, ev["event_type"], ev["old_status"], ev["new_status"], ev["detail"], ev["created_at"]),
+            )
+            events_inserted += 1
+        return events_inserted
+
+    events_inserted = _add_to_database(insert_all)
+    return ImportSummary(
+        total=len(raw_apps),
+        added=len(staged_apps),
+        skipped=skipped,
+        invalid=invalid,
+        events_added=events_inserted,
+        warnings=tuple(warnings),
+        applied=True,
+    )
 
 
 def export_jobs(
