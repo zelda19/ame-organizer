@@ -24,15 +24,21 @@ An all-in-one offline desktop app for everyday file, document, media, and storag
 | **Storage & Backups** | Monitor internal and external drives with low-space warnings, mount/eject USBs, and create safe dated folder backups. |
 | **Archives** | Preview archive contents before extracting `.zip`, `.tar.*`, `.7z`, and `.rar` files, or pack folders into new archives. |
 | **PDFs & Office** | Merge, compress, split, rotate, password-protect, convert Word/Office documents to PDF, and convert PDFs to Word or images. |
-| **Images & Video** | Convert or resize photos, strip camera/location info (EXIF), extract audio from videos, trim or compress clips, and create GIFs. |
+| **Images & Video** | Extract video frames as PNG, JPEG, or WebP, convert or resize photos, strip photo metadata, extract audio, trim clips, and create GIFs. |
 | **Developer & Security** | Check file hashes, format JSON/TOML/CSV, test regex, compare text, generate strong passwords, and inspect unknown files. |
 | **Notes & Projects** | Keep searchable local notes, check Git status on project folders, and view system services. |
 
 ## Quick start
 
-Drop any file or folder onto the Home screen (or any active tool page, press `Ctrl+O`, or paste with `Ctrl+V`) and the app will suggest or load the right tool automatically. You can also choose **Open With → Ame Toolkit** in your file manager.
+Drop files or folders onto Home or a tool page, choose multiple files with `Ctrl+O`, or copy files in your file manager and paste them with `Ctrl+V`. You can also select multiple files and choose **Open With → Ame Toolkit** in your file manager.
+
+In **Review selection**, check file names, counts, and total size, then add, remove, or reorder items. Merge PDFs in the displayed order, resize or convert photos together, strip EXIF, combine images into a PDF, or archive a mix of files and folders. Each action shows how many items it uses. The review stays available from the header while you work in a tool.
 
 Press `Ctrl+K` anytime to search tools and sub-tools, or press `Ctrl+K` then `Enter` to repeat your last-used tool. After finishing a task, use the result card's **Open**, **Show in folder**, **Copy path**, or **Next step →** buttons to jump straight to the next tool.
+
+### Extract video frames
+
+Open **Images → Extract Frames** and drop a video or choose one with the file picker. Preview the video, use the arrow keys to step through frames, and save one frame or extract a batch by frame count, time interval, or selected range. FFmpeg and FFprobe run locally. **Convert Images** includes optional resizing, and **Strip Metadata** removes image metadata.
 
 ## Download & Install
 

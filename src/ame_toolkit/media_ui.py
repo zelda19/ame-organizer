@@ -2,6 +2,8 @@ from pathlib import Path
 
 from gi.repository import Adw, Gio, GLib, Gtk
 
+from .core.drop import IMAGE_EXTENSIONS, inspect_input
+from .core.frames import VIDEO_EXTENSIONS
 from .core.imagetools import check_image_tools, convert_images, resize_images, strip_exif
 from .core.inspect import format_size
 from .core.pdftools import (
@@ -29,6 +31,7 @@ from .widgets import (
     button,
     clear,
     copy_text,
+    file_inputs,
     file_queue_list,
     folder_row,
     group,
@@ -78,15 +81,11 @@ def _pick_files(window, title: str, filter_name: str, patterns: tuple[str, ...],
     def done(dialog, result):
         try:
             files = dialog.open_multiple_finish(result)
-            paths = []
-            for index in range(files.get_n_items()):
-                file = files.get_item(index)
-                if file and file.get_path() is not None:
-                    paths.append(Path(file.get_path()))
-            if not paths:
-                window.error("Choose local files on this computer.")
-                return
-            on_pick(tuple(paths))
+            paths = file_inputs(files)
+            if any(isinstance(path, str) for path in paths):
+                window.route_dropped_paths(paths)
+            elif paths:
+                on_pick(paths)
         except GLib.Error as error:
             _handle_dialog_error(window, error, "File selection cancelled.")
 
@@ -125,6 +124,16 @@ def _save_file(
 
 def _merge_unique(existing: tuple[Path, ...], incoming: tuple[Path, ...]) -> tuple[Path, ...]:
     return tuple(dict.fromkeys((*existing, *incoming)))
+
+
+def single_local_drop(paths: tuple[Path | str, ...], *, allow_folder=False) -> Path | None:
+    if len(paths) != 1 or not isinstance(paths[0], Path):
+        return None
+    path = paths[0]
+    item = inspect_input(path)
+    if item.problem or (item.kind == "folder" and not allow_folder):
+        return None
+    return path
 
 
 def _move_item(items: tuple[Path, ...], index: int, delta: int) -> tuple[Path, ...]:
@@ -193,41 +202,42 @@ class Documents(Page):
         )))
         return tuple(steps)
 
-    def _handle_drop(self, paths: tuple[Path, ...]) -> bool:
+    def _handle_drop(self, paths: tuple[Path | str, ...]) -> bool:
+        path = single_local_drop(paths)
+        if path is None:
+            return self.window.route_dropped_paths(paths)
+
         office_exts = {".docx", ".doc", ".odt", ".rtf", ".pptx", ".xlsx"}
-        image_exts = {".png", ".jpg", ".jpeg", ".webp"}
-        pdfs = tuple(p for p in paths if p.suffix.casefold() == ".pdf")
-        images = tuple(p for p in paths if p.suffix.casefold() in image_exts)
-        if pdfs:
+        suffix = path.suffix.casefold()
+        if suffix == ".pdf":
             tab = self.views.get_visible_child_name()
             if tab == "merge":
-                self._set_merge_sources(_merge_unique(self._merge_sources, pdfs))
+                self._set_merge_sources(_merge_unique(self._merge_sources, (path,)))
             elif tab == "compress":
-                self._set_compress_source(pdfs[0])
+                self._set_compress_source(path)
             elif tab == "extract":
-                self._set_extract_source(pdfs[0])
+                self._set_extract_source(path)
             elif tab == "split":
-                self._set_sr_source(pdfs[0])
+                self._set_sr_source(path)
             elif tab == "pdf_images":
-                self._set_pimg_source(pdfs[0])
+                self._set_pimg_source(path)
             elif tab == "protect":
-                self._set_sec_source(pdfs[0])
+                self._set_sec_source(path)
             elif tab == "office":
-                self._set_p2w_source(pdfs[0])
+                self._set_p2w_source(path)
             else:
-                self._set_compress_source(pdfs[0])
+                self._set_compress_source(path)
                 self.views.set_visible_child_name("compress")
             return True
-        if paths[0].suffix.casefold() in office_exts:
-            self._set_office_source(paths[0])
+        if suffix in office_exts:
+            self._set_office_source(path)
             self.views.set_visible_child_name("office")
             return True
-        if images:
-            self._set_image_sources(_merge_unique(self._image_sources, images))
+        if suffix in IMAGE_EXTENSIONS:
+            self._set_image_sources(_merge_unique(self._image_sources, (path,)))
             self.views.set_visible_child_name("images")
             return True
-        self.window.route_dropped_path(paths[0])
-        return True
+        return self.window.route_dropped_paths(paths)
 
     def _build_merge(self):
         box = vertical(14)
@@ -804,14 +814,11 @@ class Images(Page):
         super().__init__(window)
         self.heading(
             "Images",
-            "Convert formats, resize dimensions, and strip EXIF metadata locally.",
+
         )
         self.has_pillow = check_image_tools()
         self._sources: tuple[Path, ...] = ()
         self._output_dir: Path | None = None
-
-        if not self.has_pillow:
-            self.body.append(label("Image tools require Pillow (python-pillow). Install it to enable these actions.", "warning"))
 
         self._files_row = row(
             "Images",
@@ -826,7 +833,12 @@ class Images(Page):
             ),
         )
         self._output_row = folder_row(self.window, "Output folder", self._set_output_dir, placeholder="Choose a destination folder")
-        self.body.append(group(self._files_row, self._output_row))
+        self._image_settings = vertical(8)
+        if not self.has_pillow:
+            self._image_settings.append(label("Image conversion and metadata stripping require Pillow.", "warning"))
+        self._image_settings.append(group(self._files_row, self._output_row))
+        self._queue = vertical(6)
+        self._image_settings.append(self._queue)
 
         self.views = Gtk.Stack(
             vhomogeneous=False,
@@ -834,23 +846,87 @@ class Images(Page):
             transition_type=Gtk.StackTransitionType.CROSSFADE,
         )
         self.body.append(tab_switcher(self.views))
+        self.body.append(self._image_settings)
         self.body.append(self.views)
 
+        from .frames_ui import FramesPanel
+
+        self.frames = FramesPanel(window, self._choose_video)
+        self.views.add_titled(self.frames, "frames", "Extract Frames")
         self._action_buttons: list[Gtk.Button] = []
-        self.views.add_titled(self._build_convert(), "convert", "Convert")
-        self.views.add_titled(self._build_resize(), "resize", "Resize")
-        self.views.add_titled(self._build_strip(), "strip", "Strip EXIF")
+        self.views.add_titled(self._build_convert(), "convert", "Convert Images")
+        self.views.add_titled(self._build_strip(), "strip", "Strip Metadata")
         self.body.append(self.results)
+        self.views.connect("notify::visible-child-name", self._sync_image_settings)
+        self._sync_image_settings()
         attach_file_drop(self, self._handle_drop)
 
-    def _handle_drop(self, paths: tuple[Path, ...]) -> bool:
-        image_exts = {".png", ".jpg", ".jpeg", ".webp"}
-        images = tuple(p for p in paths if p.suffix.casefold() in image_exts)
-        if images:
-            self._set_sources(_merge_unique(self._sources, images))
-            return True
-        self.window.route_dropped_path(paths[0])
-        return True
+    def _sync_image_settings(self, *_):
+        editing_images = self.views.get_visible_child_name() != "frames"
+        self._image_settings.set_visible(editing_images)
+        self.results.set_visible(editing_images)
+
+    def _choose_video(self):
+        patterns = tuple(f"*{suffix}" for ext in sorted(VIDEO_EXTENSIONS) for suffix in (ext, ext.upper()))
+        _pick_file(self.window, "Choose a video", "Video files", patterns, self.load_video)
+
+    def load_video(self, path):
+        self.views.set_visible_child_name("frames")
+        self.frames.load_video(path)
+
+    def open_convert(self, paths=None):
+        self.views.set_visible_child_name("convert")
+        if self._formats[self._fmt_row.get_selected()] is None:
+            self._fmt_row.set_selected(0)
+        self._resize_enabled.set_active(False)
+        self._resize_settings.set_expanded(False)
+        self._max_size.set_value(1600)
+        self._width.set_value(0)
+        self._height.set_value(0)
+        if paths is not None:
+            self._set_sources(paths)
+
+    def open_resize(self, paths=None):
+        if paths is not None:
+            self._set_sources(paths)
+        self.views.set_visible_child_name("convert")
+        self._fmt_row.set_selected(3)
+        self._resize_settings.set_expanded(True)
+        self._resize_enabled.set_active(True)
+
+    def _handle_drop(self, paths: tuple[Path | str, ...]) -> bool:
+        path = single_local_drop(paths)
+        if path is not None:
+            ext = path.suffix.casefold()
+            if ext in VIDEO_EXTENSIONS:
+                self.load_video(path)
+                return True
+            if ext in IMAGE_EXTENSIONS:
+                if self.views.get_visible_child_name() == "frames":
+                    self.open_convert()
+                self._set_sources(_merge_unique(self._sources, (path,)))
+                return True
+        return self.window.route_dropped_paths(paths)
+
+    def _render_queue(self):
+        clear(self._queue)
+        if self._sources:
+            self._queue.append(file_queue_list(
+                self._sources,
+                on_move=self._move_source,
+                on_remove=self._remove_source,
+                on_add_more=lambda: _pick_files(
+                    self.window, "Add images", "Images",
+                    ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.PNG", "*.JPG", "*.JPEG", "*.WEBP"),
+                    lambda more: self._set_sources(_merge_unique(self._sources, more)),
+                ),
+            ))
+
+    def _move_source(self, index: int, delta: int):
+        self._set_sources(_move_item(self._sources, index, delta))
+
+    def _remove_source(self, index: int):
+        self._set_sources(self._sources[:index] + self._sources[index + 1:])
 
     def _sync_buttons(self):
         ready = self.has_pillow and bool(self._sources) and self._output_dir is not None
@@ -860,6 +936,7 @@ class Images(Page):
     def _set_sources(self, paths):
         self._sources = tuple(paths)
         self._files_row.set_subtitle(_summarize_files(self._sources))
+        self._render_queue()
         if self._output_dir is None and self._sources:
             self._set_output_dir(self._sources[0].parent)
         self._sync_buttons()
@@ -901,69 +978,62 @@ class Images(Page):
 
     def _build_convert(self):
         box = vertical(14)
-        self._formats = ("PNG", "JPEG", "WEBP")
-        self._fmt_row = Adw.ComboRow(title="Target format", model=Gtk.StringList.new(list(self._formats)))
+        self._formats = ("PNG", "JPEG", "WEBP", None)
+        labels = ["PNG", "JPEG", "WebP", "Keep original"]
+        self._fmt_row = Adw.ComboRow(title="Target format", model=Gtk.StringList.new(labels))
         self._conv_quality = Adw.SpinRow.new_with_range(1, 100, 1)
         self._conv_quality.set_title("Quality (JPEG/WebP)")
         self._conv_quality.set_value(85)
-        box.append(group(self._fmt_row, self._conv_quality))
-        btn = button("_Convert images", self._run_convert, True)
-        btn.set_sensitive(False)
-        self._action_buttons.append(btn)
-        box.append(actions(btn))
+        self._resize_settings = Adw.ExpanderRow(title="Resize", subtitle="Optional dimensions")
+        self._resize_enabled = Adw.SwitchRow(title="Resize images")
+        self._resize_settings.add_row(self._resize_enabled)
+        for name, title, value in (("_max_size", "Max side (px)", 1600),
+                                   ("_width", "Max width (px)", 0),
+                                   ("_height", "Max height (px)", 0)):
+            control = Adw.SpinRow.new_with_range(0, 16000, 10)
+            control.set_title(title)
+            control.set_subtitle("0 keeps this dimension unrestricted")
+            control.set_value(value)
+            self._resize_settings.add_row(control)
+            setattr(self, name, control)
+        box.append(group(self._fmt_row, self._conv_quality, self._resize_settings))
+        self._convert_button = button("_Convert images", self._run_convert, True)
+        self._convert_button.set_sensitive(False)
+        self._action_buttons.append(self._convert_button)
+        box.append(actions(self._convert_button))
+
+        def changed(*_):
+            keep = self._formats[self._fmt_row.get_selected()] is None
+            if keep:
+                self._resize_enabled.set_active(True)
+            self._resize_enabled.set_sensitive(not keep)
+            self._convert_button.set_label("_Resize images" if keep else "_Convert images")
+
+        self._fmt_row.connect("notify::selected", changed)
         return box
 
     def _run_convert(self):
         sources, output_dir = self._sources, self._output_dir
         fmt = self._formats[self._fmt_row.get_selected()]
         quality = int(self._conv_quality.get_value())
-        self.window.work(
-            "Converting images",
-            lambda job: convert_images(sources, output_dir, fmt, quality=quality, job=job),
-            lambda outputs: self._show_outputs("Converted", outputs, sources),
-        )
-
-    def _build_resize(self):
-        box = vertical(14)
-        self._max_size = Adw.SpinRow.new_with_range(0, 16000, 10)
-        self._max_size.set_title("Max side (px)")
-        self._max_size.set_subtitle("Tightest bound applies; 0 to ignore")
-        self._max_size.set_value(1600)
-        self._width = Adw.SpinRow.new_with_range(0, 16000, 10)
-        self._width.set_title("Max width (px)")
-        self._width.set_subtitle("Tightest bound applies; 0 to ignore")
-        self._height = Adw.SpinRow.new_with_range(0, 16000, 10)
-        self._height.set_title("Max height (px)")
-        self._height.set_subtitle("Tightest bound applies; 0 to ignore")
-        self._resize_quality = Adw.SpinRow.new_with_range(1, 100, 1)
-        self._resize_quality.set_title("Quality (JPEG/WebP)")
-        self._resize_quality.set_value(85)
-        box.append(group(self._max_size, self._width, self._height, self._resize_quality))
-        btn = button("_Resize images", self._run_resize, True)
-        btn.set_sensitive(False)
-        self._action_buttons.append(btn)
-        box.append(actions(btn))
-        return box
-
-    def _run_resize(self):
-        sources, output_dir = self._sources, self._output_dir
-        max_size = int(self._max_size.get_value()) or None
-        width = int(self._width.get_value()) or None
-        height = int(self._height.get_value()) or None
-        quality = int(self._resize_quality.get_value())
-        self.window.work(
-            "Resizing images",
-            lambda job: resize_images(
-                sources,
-                output_dir,
-                max_size=max_size,
-                width=width,
-                height=height,
-                quality=quality,
-                job=job,
-            ),
-            lambda outputs: self._show_outputs("Resized", outputs, sources),
-        )
+        if self._resize_enabled.get_active():
+            max_size = int(self._max_size.get_value()) or None
+            width = int(self._width.get_value()) or None
+            height = int(self._height.get_value()) or None
+            self.window.work(
+                "Resizing images",
+                lambda job: resize_images(
+                    sources, output_dir, max_size=max_size, width=width, height=height,
+                    quality=quality, fmt=fmt, job=job,
+                ),
+                lambda outputs: self._show_outputs("Resized", outputs, sources),
+            )
+        else:
+            self.window.work(
+                "Converting images",
+                lambda job: convert_images(sources, output_dir, fmt, quality=quality, job=job),
+                lambda outputs: self._show_outputs("Converted", outputs, sources),
+            )
 
     def _build_strip(self):
         box = vertical(14)

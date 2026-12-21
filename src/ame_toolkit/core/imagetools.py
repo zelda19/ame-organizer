@@ -138,6 +138,7 @@ def resize_images(
     width: int | None = None,
     height: int | None = None,
     quality: int = 85,
+    fmt: str | None = None,
     job: Job | None = None,
 ) -> tuple[Path, ...]:
     job = job or Job()
@@ -149,6 +150,7 @@ def resize_images(
     for label, value in (("max size", max_size), ("width", width), ("height", height)):
         if value is not None and value <= 0:
             raise ValueError(f"Expected a positive {label}.")
+    target_format = _normalize_format(fmt) if fmt is not None else None
     quality = _validate_quality(quality)
     output_dir = require_output_dir(output_dir)
     Image, ImageOps = _require_pillow()
@@ -161,7 +163,7 @@ def resize_images(
         job.step(index, total, src)
         try:
             with Image.open(src) as img:
-                pil_fmt, suffix = _format_for_suffix(src.suffix, img.format)
+                pil_fmt, suffix = target_format or _format_for_suffix(src.suffix, img.format)
                 copy = ImageOps.exif_transpose(img).copy()
                 if bound_w is not None and bound_h is not None:
                     bounds = (bound_w, bound_h)

@@ -27,12 +27,15 @@ jobs:
           pacman -Syu --noconfirm --needed \
             python python-gobject gtk4 libadwaita adwaita-icon-theme \
             python-build python-setuptools python-wheel python-installer \
-            desktop-file-utils appstream namcap util-linux git weston dbus
+            desktop-file-utils appstream namcap util-linux git weston dbus ffmpeg
 
       - uses: actions/checkout@v4
 
       - name: Run unit tests
-        run: python3 -m unittest discover -t . -s tests -v
+        run: |
+          command -v ffmpeg
+          command -v ffprobe
+          python3 -m unittest discover -t . -s tests -v
 
       - name: Run GUI tests on headless Weston
         run: |

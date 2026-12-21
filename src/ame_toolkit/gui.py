@@ -1,6 +1,7 @@
 from dataclasses import replace
 import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 from threading import Thread
@@ -10,18 +11,23 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from . import settings
+from .core.frames import VIDEO_EXTENSIONS
+from .core.inputs import clipboard_file_inputs, file_input
 from .core.jobs import Cancelled, Job
-from .widgets import attach_file_drop, badge_icon, button, inset, label
+from .widgets import attach_file_drop, badge_icon, button, file_inputs, inset, label
 
 APP_ID = "io.github.zelda19.AmeToolkit"
 
 
 class Application(Adw.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
+        super().__init__(
+            application_id=APP_ID,
+            flags=Gio.ApplicationFlags.HANDLES_OPEN | Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
+        )
         self._css_loaded = False
 
     def do_activate(self):
@@ -41,9 +47,27 @@ class Application(Adw.Application):
         return window
 
     def do_open(self, files, _n_files, _hint):
+        self._open_inputs(file_inputs(files))
+
+    def do_command_line(self, command_line):
+        arguments = command_line.get_arguments()[1:]
+        if arguments and arguments[0] == "--":
+            arguments = arguments[1:]
+        directory = Path(command_line.get_cwd() or os.getcwd())
+        paths = tuple(
+            directory / item if isinstance(item, Path) else item
+            for item in map(file_input, arguments)
+        )
+        self._open_inputs(paths)
+        return 0
+
+    def _open_inputs(self, paths):
         window = self.do_activate()
-        if files and (path := files[0].get_path()):
-            GLib.idle_add(window.route_dropped_path, Path(path))
+        if paths:
+            def route():
+                window.route_dropped_paths(paths)
+
+            GLib.idle_add(route)
 
 
 class _LazyPages(dict):
@@ -85,6 +109,7 @@ class Window(Adw.ApplicationWindow):
         if not is_test:
             self.maximize()
         self.job = None
+        self._selection_dialog = None
         self._progress_timer = None
         self._temp_files: list[Path] = []
         self.drives = ()
@@ -109,7 +134,8 @@ class Window(Adw.ApplicationWindow):
         self.overlay = Adw.ToastOverlay(child=self.split)
         self.set_content(self.overlay)
 
-        self.header = Gtk.Label(label="WORKBENCH", css_classes=["title-3"], margin_start=6)
+        self.header = Gtk.Label(label="WORKBENCH", css_classes=["title-3"], margin_start=6,
+                                ellipsize=Pango.EllipsizeMode.END)
         bar = Adw.HeaderBar(title_widget=Gtk.Box(), css_classes=["wb-header"])
         self.toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", tooltip_text="Toggle sidebar (F9)")
         self.split.bind_property("show-sidebar", self.toggle, "active",
@@ -129,7 +155,7 @@ class Window(Adw.ApplicationWindow):
         self.header_hints.append(Gtk.Label(label="Ctrl K", css_classes=["kbd-cap"]))
         self.header_hints.append(Gtk.Label(label="search", css_classes=["header-hint"]))
         self.header_hints.append(Gtk.Label(label="Ctrl O", css_classes=["kbd-cap"], margin_start=6))
-        self.header_hints.append(Gtk.Label(label="open file", css_classes=["header-hint"]))
+        self.header_hints.append(Gtk.Label(label="open files", css_classes=["header-hint"]))
         bar.pack_start(self.header_hints)
 
         self.theme_btn = Gtk.Button(
@@ -141,8 +167,15 @@ class Window(Adw.ApplicationWindow):
         bar.pack_end(self.theme_btn)
         self._sync_theme_classes()
 
-        offline_pill = Gtk.Label(label="● OFFLINE", css_classes=["offline-pill"], valign=Gtk.Align.CENTER)
-        bar.pack_end(offline_pill)
+        self.offline_pill = Gtk.Label(label="● OFFLINE", css_classes=["offline-pill"], valign=Gtk.Align.CENTER)
+        bar.pack_end(self.offline_pill)
+
+        self.selection_btn = Gtk.Button(
+            icon_name="view-list-symbolic", tooltip_text="Review file selection", visible=False,
+        )
+        self.selection_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Review file selection"])
+        self.selection_btn.connect("clicked", lambda _: self._selection_dialog.present(self))
+        bar.pack_end(self.selection_btn)
 
         self.content_view = Adw.ToolbarView(content=self.stack)
         self.content_view.add_top_bar(bar)
@@ -288,7 +321,7 @@ class Window(Adw.ApplicationWindow):
         self.shortcut("fullscreen", "F11", self.toggle_fullscreen)
         self.shortcut("close", "<Control>q", self.close)
         self.shortcut("cancel", "Escape", self.cancel)
-        attach_file_drop(self.stack, lambda paths: (self.route_dropped_path(paths[0]), True)[1])
+        attach_file_drop(self.stack, self.route_dropped_paths)
         paste_keys = Gtk.EventControllerKey()
         paste_keys.connect("key-pressed", self._on_window_key)
         self.add_controller(paste_keys)
@@ -326,23 +359,28 @@ class Window(Adw.ApplicationWindow):
     def _on_window_key(self, _ctrl, keyval, _keycode, state):
         if not (state & Gdk.ModifierType.CONTROL_MASK) or keyval not in (Gdk.KEY_v, Gdk.KEY_V):
             return False
-        if self.job or self.get_visible_dialog():
-            return False
-        current = self.stack.get_visible_child_name()
-        if current not in ("Home", "Images"):
+        visible_dialog = self.get_visible_dialog()
+        if self.job or (visible_dialog is not None and visible_dialog is not self._selection_dialog):
             return False
         focus = self.get_focus()
         if isinstance(focus, (Gtk.Editable, Gtk.TextView)):
             return False
-        self._paste_clipboard(current)
-        return True
+        return self._paste_clipboard(self.stack.get_visible_child_name())
 
     def _paste_clipboard(self, current_page: str):
         display = Gdk.Display.get_default()
         if display is None:
-            return
+            return False
         clipboard = display.get_clipboard()
         formats = clipboard.get_formats()
+
+        mime_types = [
+            mime for mime in ("x-special/gnome-copied-files", "text/uri-list")
+            if formats.contain_mime_type(mime)
+        ]
+        if mime_types:
+            self._read_clipboard_uris(clipboard, mime_types, current_page)
+            return True
 
         if formats.contain_gtype(Gdk.FileList):
             def on_files(cb, result):
@@ -350,20 +388,13 @@ class Window(Adw.ApplicationWindow):
                     value = cb.read_value_finish(result)
                 except GLib.Error:
                     return
-                if not isinstance(value, Gdk.FileList):
-                    return
-                paths = tuple(Path(p) for f in value.get_files() if (p := f.get_path()))
-                if not paths:
-                    return
-                if current_page == "Images":
-                    self.pages["Images"]._handle_drop(paths)
-                else:
-                    self.route_dropped_path(paths[0])
+                if isinstance(value, Gdk.FileList):
+                    self._paste_file_inputs(file_inputs(value.get_files()), current_page)
 
             clipboard.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, on_files)
-            return
+            return True
 
-        if formats.contain_gtype(Gdk.Texture):
+        if current_page in ("Home", "Images") and formats.contain_gtype(Gdk.Texture):
             def on_texture(cb, result):
                 try:
                     texture = cb.read_texture_finish(result)
@@ -384,13 +415,55 @@ class Window(Adw.ApplicationWindow):
                     self.error(f"Could not save pasted image.\n{error}")
                     return
                 self._temp_files.append(path)
-                if current_page == "Images":
-                    self.pages["Images"]._set_sources((path,))
+                if current_page == "Images" and not self._selection_visible():
+                    images = self.pages["Images"]
+                    if images.views.get_visible_child_name() == "frames":
+                        images.open_convert()
+                    images._set_sources((path,))
                     self.toast("Pasted clipboard image into Images.")
                 else:
-                    self.route_dropped_path(path)
+                    self.route_dropped_paths((path,))
 
             clipboard.read_texture_async(None, on_texture)
+            return True
+        return False
+
+    def _read_clipboard_uris(self, clipboard, mime_types, current_page):
+        def opened(cb, result):
+            try:
+                stream, mime = cb.read_finish(result)
+            except GLib.Error as error:
+                self.error(f"Could not read copied files.\n{error}")
+                return
+            if stream is None:
+                return
+            data = bytearray()
+
+            def read_chunk(source, chunk_result):
+                try:
+                    chunk = source.read_bytes_finish(chunk_result).get_data()
+                except GLib.Error as error:
+                    self.error(f"Could not read copied files.\n{error}")
+                    return
+                if not chunk:
+                    paths = clipboard_file_inputs(bytes(data), gnome=mime == "x-special/gnome-copied-files")
+                    self._paste_file_inputs(paths, current_page)
+                    return
+                data.extend(chunk)
+                source.read_bytes_async(65536, GLib.PRIORITY_DEFAULT, None, read_chunk)
+
+            stream.read_bytes_async(65536, GLib.PRIORITY_DEFAULT, None, read_chunk)
+
+        clipboard.read_async(mime_types, GLib.PRIORITY_DEFAULT, None, opened)
+
+    def _paste_file_inputs(self, paths, current_page):
+        if (
+            current_page == "Images" and len(paths) == 1 and isinstance(paths[0], Path)
+            and not self._selection_visible()
+        ):
+            self.pages["Images"]._handle_drop(paths)
+        else:
+            self.route_dropped_paths(paths)
 
     def get_page(self, name: str):
         return self.pages[name]
@@ -445,24 +518,57 @@ class Window(Adw.ApplicationWindow):
         self.toast("Switched to Paper Light." if target == "light" else "Switched to Ink Dark.")
 
     def open_file_dialog(self):
-        if self.job or self.get_visible_dialog():
-            return
-        dialog = Gtk.FileDialog(title="Choose a file or folder")
+        if self._selection_visible():
+            self._selection_dialog.pick_files()
+        else:
+            self.pick_drop_inputs()
 
-        def opened(dlg, result):
+    def pick_drop_inputs(self, *, folders=False):
+        if self.job or (self.get_visible_dialog() and not self._selection_visible()):
+            return
+        into_selection = self._selection_visible()
+        dialog = Gtk.FileDialog(title="Choose folders" if folders else "Choose files")
+        choose = dialog.select_multiple_folders if folders else dialog.open_multiple
+        finish = dialog.select_multiple_folders_finish if folders else dialog.open_multiple_finish
+
+        def opened(_dialog, result):
             try:
-                file = dlg.open_finish(result)
+                files = finish(result)
             except GLib.Error as error:
                 if not error.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
                     self.error(str(error))
                 return
-            path = file.get_path()
-            if path is None:
-                self.error("Choose a local file on this computer.")
-                return
-            self.route_dropped_path(Path(path))
+            paths = file_inputs(files)
+            if into_selection and paths:
+                self._present_selection(paths)
+            else:
+                self.route_dropped_paths(paths)
 
-        dialog.open(self, None, opened)
+        choose(self, None, opened)
+
+    def _selection_visible(self):
+        return self._selection_dialog is not None and self.get_visible_dialog() is self._selection_dialog
+
+    def route_dropped_paths(self, paths) -> bool:
+        if not paths:
+            return False
+        if len(paths) == 1 and isinstance(paths[0], Path) and not self._selection_visible():
+            self.route_dropped_path(paths[0])
+        else:
+            self._present_selection(paths)
+        return True
+
+    def _present_selection(self, paths):
+        if self._selection_dialog is None:
+            from .selection_ui import SelectionDialog
+
+            self._selection_dialog = SelectionDialog(self, on_changed=self._selection_changed)
+        self._selection_dialog.add_paths(paths)
+        if not self._selection_visible():
+            self._selection_dialog.present(self)
+
+    def _selection_changed(self):
+        self.selection_btn.set_visible(self._selection_dialog.has_selection)
 
     def drop_actions_for(self, path: Path):
         if path.is_dir():
@@ -491,9 +597,9 @@ class Window(Adw.ApplicationWindow):
                 ("Strip EXIF", "Remove camera and location metadata", "image-x-generic-symbolic", "images",
                  lambda p=path: (self.navigate_tab("Images", "strip"), self.pages["Images"]._set_sources([p]))),
                 ("Resize Image", "Scale dimensions locally", "image-x-generic-symbolic", "images",
-                 lambda p=path: (self.navigate_tab("Images", "resize"), self.pages["Images"]._set_sources([p]))),
+                 lambda p=path: (self.navigate_tab("Images", "convert"), self.pages["Images"].open_resize([p]))),
                 ("Convert Format", "Convert to PNG, JPEG, or WebP", "image-x-generic-symbolic", "images",
-                 lambda p=path: (self.navigate_tab("Images", "convert"), self.pages["Images"]._set_sources([p]))),
+                 lambda p=path: (self.navigate("Images"), self.pages["Images"].open_convert([p]))),
                 ("Images → PDF", "Place this image inside a PDF", "x-office-document-symbolic", "docs",
                  lambda p=path: (self.navigate_tab("Documents", "images"), self.pages["Documents"]._set_image_sources([p]))),
             ]
@@ -512,8 +618,10 @@ class Window(Adw.ApplicationWindow):
                 ("Inspect Magic Bytes", "Verify real file type & SHA-256", "security-high-symbolic", "dev",
                  lambda p=path: (self.navigate("File Inspector"), self.pages["File Inspector"].load_file(p))),
             ]
-        if ext in (".mp4", ".mkv", ".mov", ".webm"):
+        if ext in VIDEO_EXTENSIONS:
             return [
+                ("Extract Frames", "Save decoded video frames as PNG, JPEG, or WebP", "image-x-generic-symbolic", "images",
+                 lambda p=path: (self.navigate_tab("Images", "frames"), self.pages["Images"].load_video(p))),
                 ("Extract Audio", "Save audio track as MP3 or WAV", "audio-x-generic-symbolic", "docs",
                  lambda p=path: (self.navigate_tab("Media", "audio"), self.pages["Media"].load_video(p))),
                 ("Trim & Compress Video", "Shrink or clip with ffmpeg", "video-x-generic-symbolic", "docs",
@@ -542,8 +650,20 @@ class Window(Adw.ApplicationWindow):
         self.navigate(page_name)
 
     def route_dropped_path(self, path: Path):
-        if not path.exists():
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:
             self.error(f"Path not found: {path}")
+            return
+        except (OSError, ValueError) as error:
+            self.error(f"Could not access {path}.\n{error}")
+            return
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            self.error(f"Choose a regular file or folder.\n{path}")
+            return
+        required_access = os.R_OK | os.X_OK if stat.S_ISDIR(mode) else os.R_OK
+        if not os.access(path, required_access):
+            self.error(f"Check read permissions for {path}.")
             return
         actions_list = self.drop_actions_for(path)
         if not actions_list:
@@ -630,7 +750,14 @@ class Window(Adw.ApplicationWindow):
             dialog.force_close()
             self.record_recent_tool(target_id)
             page_id, tab_name = target
-            if tab_name:
+            if target_id in ("sub:images:convert", "sub:images:resize"):
+                self.navigate(page_id)
+                images = self.pages[page_id]
+                if target_id == "sub:images:convert":
+                    images.open_convert()
+                else:
+                    images.open_resize()
+            elif tab_name:
                 self.navigate_tab(page_id, tab_name)
             else:
                 self.navigate(page_id)
@@ -773,7 +900,7 @@ class Window(Adw.ApplicationWindow):
             self.stop.set_sensitive(False)
             self.progress.set_text("Stopping safely…")
 
-    def work(self, title, task, finish):
+    def work(self, title, task, finish, *, on_stop=None):
         if self.job:
             return
         last = 0
@@ -812,8 +939,11 @@ class Window(Adw.ApplicationWindow):
             self.tools_nav.set_sensitive(True)
             self.footer.set_sensitive(True)
             self.stack.set_sensitive(True)
+            if on_stop is not None:
+                on_stop(problem)
             if isinstance(problem, Cancelled):
-                self.toast("Scan cancelled.")
+                if on_stop is None:
+                    self.toast("Scan cancelled.")
             elif problem is not None:
                 self.error(str(problem))
             else:
@@ -841,7 +971,8 @@ class Window(Adw.ApplicationWindow):
         Thread(target=worker, name="ame-file-task").start()
 
 
-def run(initial_path: Path | None = None):
+def run(initial_path: Path | None = None, *, initial_paths: tuple[Path | str, ...] = ()):
     GLib.set_application_name("Ame Toolkit")
-    argv = [sys.argv[0], str(initial_path)] if initial_path is not None else []
-    return Application().run(argv)
+    paths = ((initial_path,) if initial_path is not None else ()) + tuple(initial_paths)
+    arguments = [path.absolute().as_uri() if isinstance(path, Path) else path for path in paths]
+    return Application().run([sys.argv[0], "--", *arguments])

@@ -561,6 +561,25 @@ progressbar.critical progress { background-color: #F87171; }
   background-color: color-mix(in srgb, var(--wb-amber) 38%, var(--wb-card));
 }
 
+.selection-review {
+  background-color: var(--wb-ground);
+  color: var(--wb-ink);
+}
+
+list.selection-actions > row > box.header {
+  min-height: 38px;
+  padding: 3px 12px;
+}
+
+.selection-files .queue-row-btn {
+  min-width: 24px;
+  padding: 3px 2px;
+}
+
+.selection-count {
+  color: var(--wb-muted);
+}
+
 /* Wrapping Sub-Tool Tabs */
 .tab-switcher {
   margin-bottom: 4px;
@@ -663,4 +682,15 @@ list.boxed-list > row:hover {
   .tools > row:selected,
   .tab-pill:checked,
   .action-chip:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+}
+
+.frame-preview {
+  background-color: #141413;
+  color: #F3F1EA;
+  border: var(--wb-border-w) solid var(--wb-border);
+  border-radius: 10px;
+}
+
+.frames-layout > box {
+  padding-bottom: 4px;
 }

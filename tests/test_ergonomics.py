@@ -89,6 +89,55 @@ class ErgonomicsTests(Sandbox):
                 self.assertEqual(main(argv), 0)
                 mock_run.assert_called_once_with(initial_path=target)
 
+    def test_cli_open_flag_routes_every_target_in_order(self):
+        from ame_toolkit.cli import main
+
+        remote = "file://server/tmp/remote.pdf"
+        for argv in (
+            ["--open", "file:///tmp/First%20File.pdf", "-second.pdf", remote],
+            ["--open=file:///tmp/First%20File.pdf", "-second.pdf", remote],
+            ["--open", "--", "file:///tmp/First%20File.pdf", "-second.pdf", remote],
+        ):
+            with self.subTest(argv=argv), patch("ame_toolkit.gui.run", return_value=0) as mock_run:
+                self.assertEqual(main(argv), 0)
+                mock_run.assert_called_once_with(initial_paths=(
+                    Path("/tmp/First File.pdf"), Path("-second.pdf"), remote,
+                ))
+
+    def test_application_open_preserves_native_file_list(self):
+        from ame_toolkit.gui import Application, Gio
+
+        remote = "sftp://server/documents/item.pdf"
+        files = [Gio.File.new_for_path("/tmp/a.pdf"), Gio.File.new_for_uri(remote)]
+        application = Mock(spec=Application)
+        Application.do_open(application, files, 2, "")
+        application._open_inputs.assert_called_once_with((Path("/tmp/a.pdf"), remote))
+
+    def test_application_command_line_resolves_paths_in_callers_directory(self):
+        from ame_toolkit.gui import Application
+
+        command = Mock()
+        command.get_arguments.return_value = [
+            "ame", "--", "./-a.pdf", "file://server/tmp/b.pdf", "/tmp/c.pdf",
+        ]
+        command.get_cwd.return_value = "/tmp/caller"
+        application = Mock(spec=Application)
+        self.assertEqual(Application.do_command_line(application, command), 0)
+        application._open_inputs.assert_called_once_with((
+            Path("/tmp/caller/-a.pdf"), "file://server/tmp/b.pdf", Path("/tmp/c.pdf"),
+        ))
+
+    def test_clipboard_lists_keep_local_and_remote_uris_in_order(self):
+        from ame_toolkit.core.inputs import clipboard_file_inputs
+
+        uri_list = (
+            b"# copied files\r\nfile:///tmp/a%20b.pdf\r\n"
+            b"\r\nsftp://server/photos/c.jpg\r\nfile://server/tmp/d.pdf"
+        )
+        expected = (Path("/tmp/a b.pdf"), "sftp://server/photos/c.jpg", "file://server/tmp/d.pdf")
+        self.assertEqual(clipboard_file_inputs(uri_list, gnome=False), expected)
+        self.assertEqual(clipboard_file_inputs(b"cut\n" + uri_list, gnome=True), expected)
+
     def test_missing_open_path_reports_error_without_building_picker(self):
         from ame_toolkit.gui import Window
 

@@ -4,11 +4,13 @@ from gi.repository import Adw, Gtk
 
 from .core.archives import (
     CREATE_FORMATS,
+    SUPPORTED_ARCHIVE_SUFFIXES,
     check_archive_tools,
     create_archive,
     extract_archive,
     inspect_archive,
 )
+from .core.frames import VIDEO_EXTENSIONS
 from .core.fileinspect import inspect_file, verify_checksum_file
 from .core.inspect import format_size
 from .core.mediatools import (
@@ -18,7 +20,7 @@ from .core.mediatools import (
     trim_or_compress_video,
     video_to_gif,
 )
-from .media_ui import _merge_unique, _move_item, _pick_file, _pick_files, _save_file
+from .media_ui import _merge_unique, _move_item, _pick_file, _pick_files, _save_file, single_local_drop
 from .widgets import (
     Page,
     actions,
@@ -66,17 +68,18 @@ class Archives(Page):
         self.views.add_titled(self._build_create(), "create", "Create")
         attach_file_drop(self, self._handle_drop)
 
-    def _handle_drop(self, paths: tuple[Path, ...]) -> bool:
-        if self.views.get_visible_child_name() == "create":
-            self._set_sources(_merge_unique(self._create_sources, paths))
+    def _handle_drop(self, paths: tuple[Path | str, ...]) -> bool:
+        creating = self.views.get_visible_child_name() == "create"
+        path = single_local_drop(paths, allow_folder=creating)
+        if path is None:
+            return self.window.route_dropped_paths(paths)
+        if creating:
+            self._set_sources(_merge_unique(self._create_sources, (path,)))
             return True
-        name = paths[0].name.casefold()
-        archive_suffixes = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tar.zst", ".tar", ".zip", ".7z", ".rar")
-        if any(name.endswith(s) for s in archive_suffixes):
-            self.load_archive(paths[0])
+        if path.name.casefold().endswith(SUPPORTED_ARCHIVE_SUFFIXES):
+            self.load_archive(path)
             return True
-        self.window.route_dropped_path(paths[0])
-        return True
+        return self.window.route_dropped_paths(paths)
 
     def _build_extract(self):
         box = vertical(14)
@@ -194,15 +197,15 @@ class Archives(Page):
     def _build_create(self):
         box = vertical(14)
         self._sources_row = row(
-            "Files to archive",
+            "Archive inputs",
             "Choose one or more files",
             "document-open-symbolic",
             lambda: _pick_files(self.window, "Choose files to archive", "All files", ("*",), self._set_sources),
         )
-        self._add_folder_row = folder_row(
+        add_folder = folder_row(
             self.window,
-            "Or archive a folder",
-            lambda path: self._set_sources((path,)),
+            "Add folder",
+            lambda path: self._set_sources(_merge_unique(self._create_sources, (path,))),
             placeholder="Choose a folder",
         )
         self._fmt_row = Adw.ComboRow(title="Format", model=Gtk.StringList.new(list(CREATE_FORMATS)))
@@ -211,7 +214,7 @@ class Archives(Page):
             subtitle="Exclude .git, node_modules, .venv, target, __pycache__, .cache",
             active=False,
         )
-        box.append(group(self._sources_row, self._add_folder_row, self._fmt_row, self._skip_caches))
+        box.append(group(self._sources_row, add_folder, self._fmt_row, self._skip_caches))
         self._create_queue = vertical(6)
         box.append(self._create_queue)
         self._create_btn = button("_Create archive…", self._run_create, True)
@@ -305,7 +308,14 @@ class FileInspector(Page):
 
         self.views.add_titled(self._build_inspect(), "inspect", "Magic Bytes")
         self.views.add_titled(self._build_sums(), "sums", "Verify SHA256SUMS")
-        attach_file_drop(self, lambda paths: (self.load_file(paths[0]), True)[1])
+        attach_file_drop(self, self._handle_drop)
+
+    def _handle_drop(self, paths: tuple[Path | str, ...]) -> bool:
+        path = single_local_drop(paths)
+        if path is None:
+            return self.window.route_dropped_paths(paths)
+        self.load_file(path)
+        return True
 
     def _build_inspect(self):
         box = vertical(14)
@@ -435,12 +445,12 @@ class Media(Page):
         self.body.append(self.results)
         attach_file_drop(self, self._handle_drop)
 
-    def _handle_drop(self, paths: tuple[Path, ...]) -> bool:
-        if paths[0].suffix.casefold() in {".mp4", ".mkv", ".mov", ".webm"}:
-            self.load_video(paths[0])
+    def _handle_drop(self, paths: tuple[Path | str, ...]) -> bool:
+        path = single_local_drop(paths)
+        if path is not None and path.suffix.casefold() in VIDEO_EXTENSIONS:
+            self.load_video(path)
             return True
-        self.window.route_dropped_path(paths[0])
-        return True
+        return self.window.route_dropped_paths(paths)
 
     def load_video(self, path: Path):
         self._source = path

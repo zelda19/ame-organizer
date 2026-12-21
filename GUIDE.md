@@ -14,7 +14,7 @@ Ame Toolkit `v2.0.1` is a native Linux desktop workbench (`GTK 4 / libadwaita`) 
   - `libreoffice-fresh` (or `libreoffice-still`): Office to PDF and fallback PDF to Word
   - `pdf2docx` (optional Python package): higher-fidelity PDF to Word conversion
   - `libarchive`, `p7zip`, `unrar`, `zstd`: `.tar.zst`, `.7z`, and `.rar` archive support
-  - `ffmpeg`: audio extraction, video trim/compress, and video-to-GIF export
+  - `ffmpeg` and `ffprobe`: video frame extraction, audio extraction, video trim/compress, and video-to-GIF export
   - `git`: local repository status in **Projects**
   - `systemd`: read-only service status in **Services**
   - `gvfs`, `udisks2`: desktop drive mount/unmount/eject integration
@@ -24,7 +24,8 @@ Ame Toolkit `v2.0.1` is a native Linux desktop workbench (`GTK 4 / libadwaita`) 
 | Shortcut | Action |
 |---|---|
 | `Ctrl+K` | Open Quick Launch command palette |
-| `Ctrl+O` | Open file or folder in the Universal Drop router |
+| `Ctrl+O` | Choose one or more files for Universal Drop |
+| `Ctrl+V` | Paste copied files when focus is outside a text field |
 | `F11` | Toggle fullscreen |
 | `F9` | Toggle sidebar |
 | `Alt+Left` | Return to **Home** |
@@ -42,6 +43,35 @@ Ame Toolkit `v2.0.1` is a native Linux desktop workbench (`GTK 4 / libadwaita`) 
 | `Ctrl+,` | **Settings** |
 | `Esc` | Cancel running operation or close active dialog |
 | `Ctrl+Q` | Quit |
+
+## Universal Drop
+
+Drop a selection onto Home or a tool page, use `Ctrl+O`, paste files with `Ctrl+V`, or select **Open With → Ame Toolkit** in your file manager. Use **Choose folders** on Home for folders, or **Add more** in the review to add files and folders to the same selection.
+
+- For PDFs, move entries up or down and choose **Merge PDFs**. The merge queue uses the displayed order.
+- For photos, choose **Convert format**, **Resize images**, **Strip EXIF metadata**, or **Combine into PDF**. Image actions use the compatible PNG, JPEG, and WebP files. **Combine into PDF** uses the displayed order.
+- For mixed selections, **Create archive** includes readable local files and folders. Each action shows the size of its subset. Missing, unreadable, and unsupported items show a reason in the review. Duplicate paths appear once. The total size covers selected files and excludes folder contents.
+- Use the header’s **Review file selection** button to return from a tool and work with the rest of the selection. Use **Clear selection** to start a new batch. The tool retains the inputs it already received.
+
+The launcher also accepts multiple paths or file URIs. Quote paths containing spaces.
+
+```bash
+ame --open "Résumé page 1.pdf" "Résumé page 2.pdf"
+ame --open "Photos" "School project" "notes.txt"
+```
+
+## Extract Frames
+
+Open **Images → Extract Frames** and drop or choose an MP4, MKV, MOV, WebM, AVI, or M4V video. From Home, drop a video and choose **Extract Frames** in Universal Drop. The preview shows the video resolution, duration, average frame rate, size, and available frame count. Use the timeline or enter a timestamp to jump. The Left and Right keys step through decoded frames when focus is in the preview controls and the frame index is ready. Preview playback is silent.
+
+- **Single frame** exports the displayed frame. **All frames** exports every decoded frame once.
+- **Every N frames** starts with the first frame in the selection and advances by the specified number of decoded frames.
+- **Time interval** exports the first decoded frame in each interval. Empty intervals in variable-frame-rate videos produce no image.
+- **Selected range** applies any batch sampling mode from the start time (inclusive) to the end time (exclusive). Leave the end blank to continue to the end of the video.
+
+Choose PNG, JPEG, or WebP and an output folder. PNG is lossless, JPEG and WebP have adjustable quality, and WebP also has a lossless setting. Exports use the original resolution unless you set a custom size. The default names begin at `frame_000001.png`. Timestamp names use elapsed microseconds, and name collisions receive a numeric suffix. The review shows exact counts when the index provides them, conservative estimates otherwise, and available space. Large or unknown jobs require confirmation. Reload the video if its source changes or becomes unavailable. Cancelling clears staged images. Images already published during the final save step remain in the output folder.
+
+For photos, use **Convert Images → Resize** to resize while converting, or choose **Keep original** to resize without changing format. The `ame image resize` command remains available.
 
 ## CLI reference
 
@@ -88,6 +118,16 @@ All core modules are display-free and run directly through `ame` (or `PYTHONPATH
 - `ame media audio SOURCE OUTPUT [--format mp3|wav]`
 - `ame media compress SOURCE OUTPUT [--start T] [--end T] [--crf 28] [--max-height N]`
 - `ame media gif SOURCE OUTPUT [--start T] [--duration D] [--fps 12] [--width 640]`
+- `ame media frames SOURCE OUTPUT_DIR [--format png|jpg|webp] [--at T | --every-frame N | --interval SECONDS] [--start T] [--end T]`
+
+```bash
+ame media frames "video.mp4" "video_frames" --format png
+ame media frames "video.mp4" "video_frames" --at 00:00:05.500 --format jpg
+ame media frames "video.mp4" "video_frames" --every-frame 10
+ame media frames "video.mp4" "video_frames" --interval 0.5 --start 5 --end 15
+```
+
+Frame extraction also supports `--width` and `--height` together, `--stretch`, `--quality 1–100`, `--lossless` for WebP, `--prefix`, and `--timestamps`. Use `--yes` to confirm a large or unknown extraction in a script.
 
 ### File Inspector & Dev Tools
 - `ame inspect FILE`
@@ -110,7 +150,7 @@ When running the portable AppImage, allow it to execute (`chmod +x Ame-Toolkit-*
 - **Lazy GTK page loading:** `Window` instantiates only **Home** at launch (`~170 ms` startup) and constructs each remaining page on first navigation via `_LazyPages`, keeping idle memory and startup time low.
 - **Optional Bubblewrap (`bwrap`) sandboxing (`core/sandbox.py`):** External parsers (`gs`, `soffice`, `ffmpeg`, `pdftoppm`, `pdftotext`, `pdfimages`, `pdfunite`, `pdfseparate`, `bsdtar`, `7z`, `unrar`, `qpdf`) run inside a namespace-isolated `bwrap` sandbox (`--unshare-all --cap-drop ALL --die-with-parent`, read-only inputs, single read-write temp dir, no network) when usable, and transparently fall back to direct execution in restricted environments (containers, Flatpak, or missing `bwrap`).
 - **Isolated LibreOffice profiles:** Office conversions pass `-env:UserInstallation=file://<temp_profile>` so headless `soffice` never deadlocks against an open LibreOffice window.
-- **Non-overwriting atomic publishing:** Outputs never overwrite existing files or symlinks. Files are written to sibling temporary files (mode `0o644` masked by umask) and published via `renameat2(RENAME_NOREPLACE)` on an `O_DIRECTORY | O_NOFOLLOW` parent file descriptor (with `os.link` fallback on unsupported filesystems), working reliably on ext4, btrfs, FAT32, and exFAT.
+- **Non-overwriting atomic publishing:** Outputs never overwrite existing files or symlinks. Files are written to temporary files on the destination filesystem (mode `0o644` masked by umask) and published via `renameat2(RENAME_NOREPLACE)` on an `O_DIRECTORY | O_NOFOLLOW` parent file descriptor (with `os.link` fallback on unsupported filesystems), working reliably on ext4, btrfs, FAT32, and exFAT.
 - **Secret and protocol hygiene:** PDF passwords never appear in process `argv` (`qpdf --password-file=-` via stdin or `0o600` temporary `@argfile` deleted in `finally`). FFmpeg always runs with `-nostdin -protocol_whitelist file,pipe`.
 - **Anti-bomb and traversal guards:** Archive extraction rejects Zip-Slip/absolute/traversal entries, escaping symlinks/hardlinks, excessive member counts (`>100,000`), and high-ratio zip bombs (`>100x` above `100 MiB`). Pillow keeps `MAX_IMAGE_PIXELS` active and catches `DecompressionBombError`.
 - **Backup recovery:** Incomplete external-drive backups preserve their `.incomplete` folder so you can inspect or remove partial copies safely before retrying.

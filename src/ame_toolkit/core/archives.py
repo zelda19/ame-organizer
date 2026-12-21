@@ -420,31 +420,55 @@ def extract_archive(
     return _extract_external_safe(src, kind, target, job)
 
 
-def _iter_source_files(sources: list[Path] | tuple[Path, ...], skip_dev_caches: bool, job: Job):
+def _archive_members(sources: list[Path] | tuple[Path, ...], skip_dev_caches: bool, job: Job):
     items: list[tuple[Path, str]] = []
-    for raw in sources:
+    paths = dict.fromkeys(Path(os.path.abspath(Path(raw).expanduser())) for raw in sources)
+    original_names = {path.name or "root" for path in paths}
+    used_names: set[str] = set()
+
+    def raise_walk_error(error: OSError):
+        raise error
+
+    for src in paths:
         job.check()
-        src = Path(os.path.abspath(Path(raw).expanduser()))
         info = src.lstat()
         if stat.S_ISLNK(info.st_mode):
             raise ValueError(f"Refusing to archive symlink: {src}")
-        if stat.S_ISREG(info.st_mode):
-            items.append((src, src.name))
-        elif stat.S_ISDIR(info.st_mode):
-            base_parent = src.parent
-            for current, dirs, files in os.walk(src, followlinks=False):
-                job.check()
-                if skip_dev_caches:
-                    dirs[:] = [d for d in dirs if d not in SKIP_DEV_CACHES]
-                dirs.sort()
-                for name in sorted(files):
-                    path = Path(current) / name
-                    if path.is_symlink():
-                        continue
-                    rel = path.relative_to(base_parent).as_posix()
-                    items.append((path, rel))
-        else:
+        is_dir = stat.S_ISDIR(info.st_mode)
+        if not is_dir and not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Unsupported source path: {src}")
+
+        name = src.name or "root"
+        if name in used_names:
+            stem, suffix = (name, "") if is_dir else (src.stem, src.suffix)
+            index = 2
+            name = f"{stem}-{index}{suffix}"
+            while name in original_names or name in used_names:
+                index += 1
+                name = f"{stem}-{index}{suffix}"
+        used_names.add(name)
+
+        if not is_dir:
+            items.append((src, name))
+            continue
+
+        start = len(items)
+        for current, dirs, files in os.walk(src, followlinks=False, onerror=raise_walk_error):
+            job.check()
+            if skip_dev_caches:
+                dirs[:] = [directory for directory in dirs if directory not in SKIP_DEV_CACHES]
+            dirs.sort()
+            for filename in sorted(files):
+                path = Path(current) / filename
+                mode = path.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    continue
+                if not stat.S_ISREG(mode):
+                    raise ValueError(f"Unsupported source path: {path}")
+                rel = path.relative_to(src).as_posix()
+                items.append((path, f"{name}/{rel}"))
+        if start == len(items):
+            items.append((src, name))
     return items
 
 
@@ -463,9 +487,7 @@ def create_archive(
     if fmt not in CREATE_FORMATS:
         raise ValueError(f"Unsupported archive format '{fmt}'. Choose one of: {', '.join(CREATE_FORMATS)}.")
     out = ensure_new_output(Path(output))
-    items = _iter_source_files(sources, skip_dev_caches, job)
-    if not items:
-        raise ValueError("No regular files found to archive.")
+    items = _archive_members(sources, skip_dev_caches, job)
     suffix = f".{fmt}"
     temp_path = make_temp_path(out.parent, suffix)
     try:

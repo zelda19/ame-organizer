@@ -113,11 +113,14 @@ def make_temp_path(directory: Path, suffix: str) -> Path:
 
 def publish_new(temp_path: Path, output: Path) -> Path:
     dir_fd = os.open(output.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    source_dir = dir_fd
     try:
+        if temp_path.parent != output.parent:
+            source_dir = os.open(temp_path.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
         rename = ctypes.CDLL(None, use_errno=True).renameat2
         rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
         rename.restype = ctypes.c_int
-        rc = rename(dir_fd, os.fsencode(temp_path.name), dir_fd, os.fsencode(output.name), _RENAME_NOREPLACE)
+        rc = rename(source_dir, os.fsencode(temp_path.name), dir_fd, os.fsencode(output.name), _RENAME_NOREPLACE)
         if rc == 0:
             return output
         err = ctypes.get_errno()
@@ -126,6 +129,8 @@ def publish_new(temp_path: Path, output: Path) -> Path:
         if err not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
             raise OSError(err, os.strerror(err), output)
     finally:
+        if source_dir != dir_fd:
+            os.close(source_dir)
         os.close(dir_fd)
     try:
         os.link(temp_path, output)
@@ -174,11 +179,14 @@ def _run_tool(
     name: str,
     package: str,
     job: Job,
-    timeout: int = 120,
+    timeout: int | None = 120,
     *,
     ro_paths: tuple[Path | str, ...] = (),
     rw_dirs: tuple[Path | str, ...] = (),
     stdin_data: str | None = None,
+    stdout_file=None,
+    stderr_file=None,
+    poll=None,
 ) -> tuple[str, str]:
     if not ro_paths and not rw_dirs:
         raise ValueError(f"Tool call '{name}' must explicitly declare ro_paths or rw_dirs.")
@@ -188,20 +196,22 @@ def _run_tool(
         proc = subprocess.Popen(
             wrapped,
             stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE if stdout_file is None else stdout_file,
+            stderr=subprocess.PIPE if stderr_file is None else stderr_file,
             text=True,
             encoding="utf-8",
             errors="replace",
         )
     except FileNotFoundError:
         raise ValueError(f"This action requires {name} ({package}). Install it and try again.") from None
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + timeout if timeout is not None else None
     pending_input = stdin_data
     try:
         while True:
             job.check()
-            remaining = deadline - time.monotonic()
+            if poll is not None:
+                poll()
+            remaining = deadline - time.monotonic() if deadline is not None else 0.05
             if remaining <= 0:
                 _stop_process(proc)
                 job.check()
@@ -217,9 +227,13 @@ def _run_tool(
         raise
     job.check()
     if proc.returncode:
+        if stderr_file is not None:
+            end = stderr_file.seek(0, os.SEEK_END)
+            stderr_file.seek(max(0, end - 8192))
+            stderr = stderr_file.read().decode("utf-8", "replace")
         detail = stderr.strip() or f"{name} exited with code {proc.returncode}"
         raise ValueError(detail)
-    return stdout, stderr
+    return stdout or "", stderr or ""
 
 
 def _to_rgb(image, Image):

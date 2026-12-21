@@ -40,6 +40,58 @@ class ArchivesTests(TemporaryHome):
         self.assertEqual(extracted_dir, dest / "proj")
         self.assertTrue((extracted_dir / "proj/src/app.py").is_file())
 
+    def test_create_archives_with_duplicate_basenames_and_overlapping_folders(self):
+        first = self.home / "first" / "project"
+        second = self.home / "second" / "project"
+        nested = first / "project"
+        nested.mkdir(parents=True)
+        second.mkdir(parents=True)
+        (first / "readme.txt").write_text("first", encoding="utf-8")
+        (second / "readme.txt").write_text("second", encoding="utf-8")
+        (nested / "readme.txt").write_text("nested", encoding="utf-8")
+        reserved = self.home / "project-2"
+        reserved.write_text("original name", encoding="utf-8")
+
+        for fmt in ("zip", "tar.gz"):
+            with self.subTest(fmt=fmt):
+                archive = self.home / f"multiple.{fmt}"
+                archives.create_archive(
+                    [first, second, nested, reserved, first / "readme.txt", second / "readme.txt"],
+                    archive,
+                    fmt=fmt,
+                )
+                dest = self.home / f"output-{fmt}"
+                dest.mkdir()
+                extracted, count = archives.extract_archive(archive, dest)
+                self.assertEqual(count, 7)
+                for member, expected in (
+                    ("project/readme.txt", "first"),
+                    ("project/project/readme.txt", "nested"),
+                    ("project-3/readme.txt", "second"),
+                    ("project-4/readme.txt", "nested"),
+                    ("project-2", "original name"),
+                    ("readme.txt", "first"),
+                    ("readme-2.txt", "second"),
+                ):
+                    self.assertEqual((extracted / member).read_text(encoding="utf-8"), expected)
+
+    def test_create_archives_with_empty_folders(self):
+        folder = self.home / "empty"
+        folder.mkdir()
+        sample = self.home / "sample.txt"
+        sample.write_text("data", encoding="utf-8")
+
+        for fmt in ("zip", "tar.gz"):
+            for sources, expected_count in (([folder], 0), ([sample, folder], 1)):
+                with self.subTest(fmt=fmt, file_count=expected_count):
+                    archive = self.home / f"empty-{expected_count}.{fmt}"
+                    archives.create_archive(sources, archive, fmt=fmt)
+                    dest = self.home / f"output-{expected_count}-{fmt}"
+                    dest.mkdir()
+                    extracted, count = archives.extract_archive(archive, dest)
+                    self.assertEqual(count, expected_count)
+                    self.assertTrue((extracted / "empty").is_dir())
+
     def test_zip_slip_and_symlink_escape_blocked(self):
         bad_zip = self.home / "evil.zip"
         with zipfile.ZipFile(bad_zip, "w") as zf:

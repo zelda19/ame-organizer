@@ -1,9 +1,9 @@
 import argparse
 from pathlib import Path
 import sys
-from urllib.parse import unquote, urlparse
 
 from . import __version__
+from .core.inputs import file_input
 
 
 def execute(operation, plan):
@@ -450,6 +450,62 @@ def run_media(args):
     return 0
 
 
+def run_frames(args):
+    from tempfile import TemporaryDirectory
+    from .core.frames import (
+        FrameOptions, SourceChanged, build_frame_index, estimate_frames, extract_frames, parse_timestamp, probe_video,
+    )
+    from .core.inspect import format_count, format_size
+    from .core.jobs import Cancelled, Job
+
+    options = FrameOptions(
+        fmt="jpg" if args.format == "jpeg" else args.format,
+        at=parse_timestamp(args.at) if args.at is not None else None,
+        every_frame=args.every_frame, interval=args.interval,
+        start=parse_timestamp(args.start) if args.start is not None else None,
+        end=parse_timestamp(args.end) if args.end is not None else None,
+        width=args.width, height=args.height, keep_aspect=not args.stretch,
+        quality=args.quality, lossless=args.lossless, prefix=args.prefix, timestamps=args.timestamps,
+    )
+    info = probe_video(args.source)
+    index = None
+    if not options.single:
+        with TemporaryDirectory(prefix="ame-frame-estimate-") as temp:
+            try:
+                index = build_frame_index(info, Path(temp), Job())
+            except SourceChanged:
+                raise
+            except (ValueError, OSError):
+                pass
+            estimate = estimate_frames(info, options, args.output, index=index)
+    else:
+        estimate = estimate_frames(info, options, args.output)
+    count = estimate.count if estimate.count is not None else "unknown"
+    size = format_size(estimate.size) if estimate.size is not None else "unknown"
+    print(f"{estimate.count_label}: {count} · Estimated storage: {size} · Available: {format_size(estimate.available)}",
+          file=sys.stderr)
+    if estimate.large and not args.yes:
+        if not sys.stdin.isatty():
+            raise ValueError("Large or unknown extraction size. Use --yes to confirm.")
+        if input("Large extraction. Continue? [y/N] ").strip().casefold() not in ("y", "yes"):
+            return 0
+
+    def progress(update):
+        if sys.stderr.isatty():
+            print(f"\r{update.count} images · {update.rate:.1f} images/s", end="", file=sys.stderr, flush=True)
+
+    try:
+        result = extract_frames(args.source, args.output, options, info=info, job=Job(), progress=progress)
+    except (KeyboardInterrupt, Cancelled):
+        print("\nExtraction cancelled. Published images, if any, remain in the output folder.", file=sys.stderr)
+        return 130
+    if sys.stderr.isatty():
+        print(file=sys.stderr)
+    count = format_count(result.count, "image")
+    print(f"Extracted {count} ({format_size(result.size)}) in {result.elapsed:.1f}s → {result.directory}")
+    return 0
+
+
 def run_regex(args):
     from .core.devtools import test_regex
 
@@ -603,21 +659,22 @@ def main(argv=None):
         from .gui import run
         return run()
     if args_list[0] == "--open" or args_list[0].startswith("--open="):
-        target = args_list[1] if args_list[0] == "--open" else args_list[0].split("=", 1)[1]
+        targets = args_list[1:]
+        if args_list[0] != "--open":
+            targets.insert(0, args_list[0].split("=", 1)[1])
+        if targets and targets[0] == "--":
+            targets.pop(0)
+        paths = tuple(file_input(target) for target in targets if target)
         from .gui import run
-        if not target:
+        if not paths:
             return run()
-        if target.lower().startswith("file://"):
-            uri = urlparse(target)
-            if uri.netloc.lower() not in ("", "localhost") or not uri.path.startswith("/"):
-                print(f"Error: Expected a local file URI: {target}", file=sys.stderr)
-                return 2
-            target = unquote(uri.path)
-        return run(initial_path=Path(target))
+        if len(paths) == 1 and isinstance(paths[0], Path):
+            return run(initial_path=paths[0])
+        return run(initial_paths=paths)
     parser = argparse.ArgumentParser(prog="ame", description="Ame Toolkit")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("--open", nargs="?", metavar="PATH",
-                        help="Open the desktop app, optionally with a path or local file URI")
+    parser.add_argument("--open", nargs="*", metavar="PATH",
+                        help="Open the desktop app, optionally with paths or file URIs")
     commands = parser.add_subparsers(required=True)
     organize_arguments(commands.add_parser("organize", help="Organize files by type"))
     recent = commands.add_parser("recent", help="Find recently modified files")
@@ -773,6 +830,26 @@ def main(argv=None):
     m_gif.add_argument("--fps", type=positive, default=12)
     m_gif.add_argument("--width", type=positive, default=640)
     m_gif.set_defaults(run=run_media)
+    frames = media_sub.add_parser("frames", help="Extract video frames as PNG, JPEG, or WebP")
+    frames.add_argument("source", type=Path)
+    frames.add_argument("output", type=Path, help="Output directory")
+    frames.add_argument("--format", choices=("png", "jpg", "jpeg", "webp"), default="png")
+    sampling = frames.add_mutually_exclusive_group()
+    sampling.add_argument("--at", help="Export one frame at or after a timestamp")
+    sampling.add_argument("--every-frame", type=positive, metavar="N", help="Export one of every N decoded frames")
+    sampling.add_argument("--interval", type=float, metavar="SECONDS", help="Export the first frame in each time interval")
+    frames.add_argument("--start", help="Include frames at or after this timestamp")
+    frames.add_argument("--end", help="Exclude frames at or after this timestamp")
+    frames.add_argument("--width", type=positive)
+    frames.add_argument("--height", type=positive)
+    frames.add_argument("--stretch", action="store_true", help="Use exact dimensions without preserving aspect ratio")
+    frames.add_argument("--quality", type=positive, default=85)
+    frames.add_argument("--lossless", action="store_true", help="Use lossless WebP encoding")
+    frames.add_argument("--prefix", default="frame")
+    frames.add_argument("--timestamps", action="store_true", help="Use elapsed timestamps in filenames")
+    frames.add_argument("--yes", "-y", action="store_true", help="Confirm large extractions")
+    frames.set_defaults(run=run_frames)
+
 
     image = commands.add_parser("image", help="Offline image tools")
     img_sub = image.add_subparsers(dest="image_cmd", required=True)

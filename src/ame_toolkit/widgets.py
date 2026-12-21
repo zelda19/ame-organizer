@@ -99,6 +99,11 @@ def result_card(
     return card
 
 
+def file_inputs(files):
+    return tuple(Path(path) if (path := file.get_path()) is not None else file.get_uri()
+                 for file in files)
+
+
 def attach_file_drop(widget, on_paths, *, highlight=False):
     drop_target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
     if highlight:
@@ -109,7 +114,7 @@ def attach_file_drop(widget, on_paths, *, highlight=False):
         if highlight:
             widget.remove_css_class("drop-hover")
         if isinstance(value, Gdk.FileList):
-            paths = tuple(Path(p) for f in value.get_files() if (p := f.get_path()))
+            paths = file_inputs(value.get_files())
             if paths:
                 return bool(on_paths(paths))
         return False
@@ -119,37 +124,66 @@ def attach_file_drop(widget, on_paths, *, highlight=False):
     return drop_target
 
 
-def file_queue_list(paths: tuple[Path, ...], *, on_move, on_remove, on_add_more=None, add_label="Add more…"):
+def file_queue_list(paths, *, on_move, on_remove, on_add_more=None, add_label="Add more…",
+                    describe=None, page=0, on_page=None):
     box = vertical(6)
     if not paths:
         return box
-    rows = []
     total = len(paths)
-    for idx, path in enumerate(paths):
-        item = Adw.ActionRow(title=path.name, subtitle=str(path.parent), use_markup=False)
-        item.add_prefix(Gtk.Image(gicon=file_icon(path), pixel_size=18, css_classes=["accent"]))
-        controls = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+    page_size = 20
+    last_page = (total - 1) // page_size
+    rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+    box.append(rows)
+    pages = Gtk.Box(spacing=6)
+    page_label = Gtk.Label()
+    box.append(pages)
 
-        up_btn = Gtk.Button(label="↑", tooltip_text="Move up", css_classes=["flat", "queue-row-btn"])
-        up_btn.update_property([Gtk.AccessibleProperty.LABEL], [f"Move {path.name} up"])
-        up_btn.set_sensitive(idx > 0)
-        up_btn.connect("clicked", lambda _, i=idx: on_move(i, -1))
+    def render(number):
+        nonlocal page
+        page = max(0, min(number, last_page))
+        clear(rows)
+        start = page * page_size
+        end = min(total, start + page_size)
+        for idx in range(start, end):
+            path = paths[idx]
+            name, detail, icon = describe(path) if describe else (path.name, str(path.parent), file_icon(path))
+            item = Adw.ActionRow(title=name, subtitle=detail, use_markup=False, title_lines=1, subtitle_lines=2)
+            item.set_tooltip_text(f"{name}\n{detail}")
+            item.add_prefix(Gtk.Image(gicon=icon, pixel_size=18, css_classes=["accent"]))
+            controls = Gtk.Box(spacing=2, valign=Gtk.Align.CENTER)
 
-        down_btn = Gtk.Button(label="↓", tooltip_text="Move down", css_classes=["flat", "queue-row-btn"])
-        down_btn.update_property([Gtk.AccessibleProperty.LABEL], [f"Move {path.name} down"])
-        down_btn.set_sensitive(idx < total - 1)
-        down_btn.connect("clicked", lambda _, i=idx: on_move(i, 1))
+            if on_move is not None:
+                for direction, symbol, delta in (("up", "↑", -1), ("down", "↓", 1)):
+                    move = Gtk.Button(label=symbol, tooltip_text=f"Move {direction}",
+                                      css_classes=["flat", "queue-row-btn"])
+                    move.update_property([Gtk.AccessibleProperty.LABEL], [f"Move {name} {direction}"])
+                    move.set_sensitive(0 <= idx + delta < total)
+                    move.connect("clicked", lambda _, i=idx, d=delta: on_move(i, d))
+                    controls.append(move)
 
-        rm_btn = Gtk.Button(label="×", tooltip_text="Remove", css_classes=["flat", "queue-row-btn"])
-        rm_btn.update_property([Gtk.AccessibleProperty.LABEL], [f"Remove {path.name}"])
-        rm_btn.connect("clicked", lambda _, i=idx: on_remove(i))
+            remove = Gtk.Button(label="×", tooltip_text="Remove", css_classes=["flat", "queue-row-btn"])
+            remove.update_property([Gtk.AccessibleProperty.LABEL], [f"Remove {name}"])
+            remove.connect("clicked", lambda _, i=idx: on_remove(i))
+            controls.append(remove)
+            item.add_suffix(controls)
+            rows.append(item)
 
-        controls.append(up_btn)
-        controls.append(down_btn)
-        controls.append(rm_btn)
-        item.add_suffix(controls)
-        rows.append(item)
-    box.append(group(*rows))
+        previous.set_sensitive(page > 0)
+        following.set_sensitive(page < last_page)
+        page_label.set_text(f"{start + 1}–{end} of {total}")
+
+    def change_page(delta):
+        render(page + delta)
+        if on_page:
+            on_page(page)
+
+    previous = button("Previous", lambda: change_page(-1))
+    following = button("Next", lambda: change_page(1))
+    pages.append(previous)
+    pages.append(page_label)
+    pages.append(following)
+    pages.set_visible(last_page > 0)
+    render(page)
     if on_add_more is not None:
         add_btn = button(add_label, on_add_more)
         add_btn.add_css_class("queue-row-btn")
