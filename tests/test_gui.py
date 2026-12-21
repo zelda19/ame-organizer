@@ -676,7 +676,7 @@ class WindowTests(TemporaryHome):
         page._extracted_text = "cached output"
         out = self.home / "saved.txt"
         with patch("ame_toolkit.media_ui.extract_text") as extract_mock, \
-                patch("ame_toolkit.media_ui._save_file", side_effect=lambda _w, _t, _n, _fn, _p, cb: cb(out)):
+                patch("ame_toolkit.media_ui._save_file", side_effect=lambda _w, _t, _n, _fn, _p, cb, **_kw: cb(out)):
             page._save_extracted()
             self.wait(lambda: self.window.job is None)
             extract_mock.assert_not_called()
@@ -743,3 +743,80 @@ class WindowTests(TemporaryHome):
             arch.load_archive(Path("/tmp/big.zip"))
             self.wait(lambda: self.window.job is None)
         self.assertIn("Showing first 500 of 600 entries", self.page_text(arch._extract_result))
+
+    def test_v202_ergonomics_chaining_queues_palette_and_tarbomb(self):
+        from pathlib import Path
+        from gi.repository import Gtk
+        from ame_toolkit.core.archives import ArchiveEntry, ArchiveInfo
+        from ame_toolkit.settings import load
+        from ame_toolkit.widgets import result_card
+
+        out_pdf = self.home / "report.pdf"
+        out_pdf.write_bytes(b"%PDF-1.4")
+
+        self.window.navigate("Documents")
+        self.wait(lambda: self.window.job is None)
+        docs = self.window.pages["Documents"]
+        card = result_card(
+            self.window,
+            out_pdf,
+            title="Saved compressed PDF",
+            before_bytes=1000,
+            after_bytes=260,
+            next_steps=docs._pdf_next_steps(out_pdf, include_compress=False),
+        )
+        text = self.page_text(card)
+        self.assertIn("-74%", text)
+        self.assertIn("report.pdf", text)
+        self.click(card, "Protect →")
+        self.wait(lambda: self.window.job is None)
+        self.assertEqual(docs.views.get_visible_child_name(), "protect")
+        self.assertEqual(docs._sec_src, out_pdf)
+
+        a = self.home / "a.pdf"
+        b = self.home / "b.pdf"
+        c = self.home / "c.pdf"
+        for f in (a, b, c):
+            f.write_bytes(b"%PDF")
+        docs._set_merge_sources((a, b, c))
+        docs._move_merge_source(2, -1)
+        self.assertEqual(docs._merge_sources, (a, c, b))
+        docs._remove_merge_source(0)
+        self.assertEqual(docs._merge_sources, (c, b))
+
+        arch = self.window.pages["Archives"]
+        flat_entries = (ArchiveEntry("one.txt", 10, False), ArchiveEntry("two.txt", 10, False))
+        flat_info = ArchiveInfo(self.home / "flat.zip", "zip", 100, 20, 2, flat_entries)
+        with patch("ame_toolkit.workbench_ui.inspect_archive", return_value=flat_info):
+            arch.load_archive(self.home / "flat.zip")
+            self.wait(lambda: self.window.job is None)
+        self.assertEqual(arch._extract_dest, self.home)
+        self.assertTrue(arch._extract_btn.is_sensitive())
+        self.assertIn("Flat archive (2 loose top-level items)", self.page_text(arch._extract_result))
+
+        img_page = self.window.pages["Images"]
+        pic = self.home / "pic.png"
+        pic.write_bytes(b"PNG")
+        img_page._set_sources((pic,))
+        self.assertEqual(img_page._output_dir, self.home)
+
+        self.window.activate_action("win.palette", None)
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dialog = self.window.get_visible_dialog()
+        search = next(self.widgets(dialog, Gtk.SearchEntry))
+        search.set_text("merge pdf")
+        self.wait(lambda: True)
+        search.emit("activate")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Documents")
+        self.assertEqual(docs.views.get_visible_child_name(), "merge")
+        self.assertEqual(load().recent_tools[0], "sub:docs:merge")
+
+        self.window.activate_action("win.palette", None)
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dialog2 = self.window.get_visible_dialog()
+        listbox = next(self.widgets(dialog2, Gtk.ListBox))
+        first = listbox.get_row_at_index(0)
+        self.assertEqual(first.get_name(), "sub:docs:merge")
+        dialog2.force_close()
+        self.wait(lambda: self.window.get_visible_dialog() is None)

@@ -4,7 +4,7 @@ from pathlib import Path
 from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from .core import devtools
-from .widgets import Page, actions, button, copy_text as _copy, group, inset, label, row, tab_switcher, vertical
+from .widgets import Page, actions, attach_file_drop, button, copy_text as _copy, group, inset, label, row, tab_switcher, vertical
 
 
 def _paste(window, apply_text):
@@ -75,6 +75,14 @@ class DevTools(Page):
         self.views.add_titled(self._build_csv(), "csv", "CSV")
         self.views.add_titled(self._build_regex(), "regex", "Regex")
         self.views.add_titled(self._build_text_tools(), "text", "Text")
+        attach_file_drop(self, self._handle_drop)
+
+    def _handle_drop(self, paths: tuple[Path, ...]) -> bool:
+        if self.views.get_visible_child_name() == "hash" and paths[0].is_file():
+            self.load_hash_file(paths[0])
+            return True
+        self.window.route_dropped_path(paths[0])
+        return True
 
     def enter(self):
         self.views.set_visible_child_full("hash", Gtk.StackTransitionType.NONE)

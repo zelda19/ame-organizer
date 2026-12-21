@@ -1,6 +1,7 @@
 import argparse
 from pathlib import Path
 import sys
+from urllib.parse import unquote, urlparse
 
 from . import __version__
 
@@ -596,12 +597,27 @@ def legacy():
     return dispatch(parser, sys.argv[1:])
 
 
-def main():
-    if len(sys.argv) == 1:
+def main(argv=None):
+    args_list = sys.argv[1:] if argv is None else list(argv)
+    if not args_list or args_list == ["--open"]:
         from .gui import run
         return run()
+    if args_list[0] == "--open" or args_list[0].startswith("--open="):
+        target = args_list[1] if args_list[0] == "--open" else args_list[0].split("=", 1)[1]
+        from .gui import run
+        if not target:
+            return run()
+        if target.lower().startswith("file://"):
+            uri = urlparse(target)
+            if uri.netloc.lower() not in ("", "localhost") or not uri.path.startswith("/"):
+                print(f"Error: Expected a local file URI: {target}", file=sys.stderr)
+                return 2
+            target = unquote(uri.path)
+        return run(initial_path=Path(target))
     parser = argparse.ArgumentParser(prog="ame", description="Ame Toolkit")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--open", nargs="?", metavar="PATH",
+                        help="Open the desktop app, optionally with a path or local file URI")
     commands = parser.add_subparsers(required=True)
     organize_arguments(commands.add_parser("organize", help="Organize files by type"))
     recent = commands.add_parser("recent", help="Find recently modified files")
@@ -831,4 +847,4 @@ def main():
     passgen.add_argument("--no-symbols", action="store_true")
     passgen.set_defaults(run=run_passgen)
 
-    return dispatch(parser, sys.argv[1:])
+    return dispatch(parser, args_list)

@@ -2,9 +2,10 @@
 Type=Application
 Name=Ame Toolkit
 Comment=Organize files, inspect storage and create local backups
-Exec=ame
+Exec=ame --open %U
 Icon=io.github.zelda19.AmeToolkit
 Terminal=false
 Categories=Utility;FileTools;
+MimeType=application/pdf;application/zip;application/x-7z-compressed;application/x-tar;application/gzip;application/zstd;image/png;image/jpeg;image/webp;application/vnd.openxmlformats-officedocument.wordprocessingml.document;video/mp4;video/x-matroska;
 Keywords=Files;Downloads;Storage;Backup;Organizer;Services;History;Notes;Projects;Git;Duplicates;Rename;
 StartupNotify=true

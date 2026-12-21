@@ -22,6 +22,9 @@
   <provides><binary>ame</binary></provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="2.0.2" date="2026-12-21" type="stable">
+      <description><p>Ergonomics and craft pass: shared output chaining cards with size-delta pills and Next step actions, drop-anywhere routing and Ctrl+V paste, auto-default output folders, reorderable file queues, Ctrl+K sub-tab deep linking with recent tools memory, OS Open With integration, live elapsed timers, and tarbomb protection badge.</p></description>
+    </release>
     <release version="2.0.1" date="2026-12-21" type="stable">
       <description><p>Fix all missing Bubblewrap (bwrap) bind mounts across PDF splitting, rotation, rendering, image extraction, and archive listing/creation; set sandbox HOME to disposable /tmp; require explicit ro_paths or rw_dirs in external tool calls; add live-bwrap integration tests.</p></description>
     </release>

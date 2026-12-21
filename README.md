@@ -1,6 +1,6 @@
 # Linux Desktop Toolkit
 
-[![Version](https://img.shields.io/badge/version-2.0.1-blue)](GUIDE.md)
+[![Version](https://img.shields.io/badge/version-2.0.2-blue)](GUIDE.md)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](GUIDE.md)
 [![AppImage](https://img.shields.io/badge/format-AppImage-555555)](GUIDE.md#portable-appimage)

@@ -25,12 +25,15 @@ from .core.pdftools import (
 from .widgets import (
     Page,
     actions,
+    attach_file_drop,
     button,
     clear,
     copy_text,
+    file_queue_list,
     folder_row,
     group,
     label,
+    result_card,
     row,
     tab_switcher,
     vertical,
@@ -90,12 +93,22 @@ def _pick_files(window, title: str, filter_name: str, patterns: tuple[str, ...],
     dialog.open_multiple(window, None, done)
 
 
-def _save_file(window, title: str, initial_name: str, filter_name: str, patterns: tuple[str, ...], on_save):
+def _save_file(
+    window,
+    title: str,
+    initial_name: str,
+    filter_name: str,
+    patterns: tuple[str, ...],
+    on_save,
+    initial_folder: Path | None = None,
+):
     dialog = Gtk.FileDialog(
         title=title,
         initial_name=initial_name,
         filters=_file_filter(filter_name, patterns),
     )
+    if initial_folder is not None and initial_folder.is_dir():
+        dialog.set_initial_folder(Gio.File.new_for_path(str(initial_folder)))
 
     def done(dialog, result):
         try:
@@ -108,6 +121,19 @@ def _save_file(window, title: str, initial_name: str, filter_name: str, patterns
             _handle_dialog_error(window, error, "Save cancelled.")
 
     dialog.save(window, None, done)
+
+
+def _merge_unique(existing: tuple[Path, ...], incoming: tuple[Path, ...]) -> tuple[Path, ...]:
+    return tuple(dict.fromkeys((*existing, *incoming)))
+
+
+def _move_item(items: tuple[Path, ...], index: int, delta: int) -> tuple[Path, ...]:
+    target = index + delta
+    if target < 0 or target >= len(items):
+        return items
+    seq = list(items)
+    seq[index], seq[target] = seq[target], seq[index]
+    return tuple(seq)
 
 
 def _summarize_files(paths: tuple[Path, ...]) -> str:
@@ -148,6 +174,60 @@ class Documents(Page):
         self.views.add_titled(self._build_split_rotate(), "split", "Split & Rotate")
         self.views.add_titled(self._build_pdf_images(), "pdf_images", "PDF → Images")
         self.views.add_titled(self._build_protect(), "protect", "Protect")
+        attach_file_drop(self, self._handle_drop)
+
+    def _pdf_next_steps(self, path: Path, *, include_compress: bool = True):
+        steps = []
+        if include_compress:
+            steps.append(("Compress", lambda p=path: (
+                self.window.navigate_tab("Documents", "compress"),
+                self._set_compress_source(p),
+            )))
+        steps.append(("Protect", lambda p=path: (
+            self.window.navigate_tab("Documents", "protect"),
+            self._set_sec_source(p),
+        )))
+        steps.append(("Hash", lambda p=path: (
+            self.window.navigate_tab("Dev Tools", "hash"),
+            self.window.pages["Dev Tools"].load_hash_file(p),
+        )))
+        return tuple(steps)
+
+    def _handle_drop(self, paths: tuple[Path, ...]) -> bool:
+        office_exts = {".docx", ".doc", ".odt", ".rtf", ".pptx", ".xlsx"}
+        image_exts = {".png", ".jpg", ".jpeg", ".webp"}
+        pdfs = tuple(p for p in paths if p.suffix.casefold() == ".pdf")
+        images = tuple(p for p in paths if p.suffix.casefold() in image_exts)
+        if pdfs:
+            tab = self.views.get_visible_child_name()
+            if tab == "merge":
+                self._set_merge_sources(_merge_unique(self._merge_sources, pdfs))
+            elif tab == "compress":
+                self._set_compress_source(pdfs[0])
+            elif tab == "extract":
+                self._set_extract_source(pdfs[0])
+            elif tab == "split":
+                self._set_sr_source(pdfs[0])
+            elif tab == "pdf_images":
+                self._set_pimg_source(pdfs[0])
+            elif tab == "protect":
+                self._set_sec_source(pdfs[0])
+            elif tab == "office":
+                self._set_p2w_source(pdfs[0])
+            else:
+                self._set_compress_source(pdfs[0])
+                self.views.set_visible_child_name("compress")
+            return True
+        if paths[0].suffix.casefold() in office_exts:
+            self._set_office_source(paths[0])
+            self.views.set_visible_child_name("office")
+            return True
+        if images:
+            self._set_image_sources(_merge_unique(self._image_sources, images))
+            self.views.set_visible_child_name("images")
+            return True
+        self.window.route_dropped_path(paths[0])
+        return True
 
     def _build_merge(self):
         box = vertical(14)
@@ -160,6 +240,8 @@ class Documents(Page):
             lambda: _pick_files(self.window, "Choose PDFs to merge", "PDF files", ("*.pdf", "*.PDF"), self._set_merge_sources),
         )
         box.append(group(self._merge_row))
+        self._merge_queue = vertical(6)
+        box.append(self._merge_queue)
         self._merge_button = button("_Merge PDFs…", self._run_merge, True)
         self._merge_button.set_sensitive(False)
         box.append(actions(self._merge_button))
@@ -167,10 +249,30 @@ class Documents(Page):
         box.append(self._merge_result)
         return box
 
+    def _render_merge_queue(self):
+        clear(self._merge_queue)
+        if self._merge_sources:
+            self._merge_queue.append(file_queue_list(
+                self._merge_sources,
+                on_move=self._move_merge_source,
+                on_remove=self._remove_merge_source,
+                on_add_more=lambda: _pick_files(
+                    self.window, "Add PDFs to merge", "PDF files", ("*.pdf", "*.PDF"),
+                    lambda more: self._set_merge_sources(_merge_unique(self._merge_sources, more)),
+                ),
+            ))
+
+    def _move_merge_source(self, index: int, delta: int):
+        self._set_merge_sources(_move_item(self._merge_sources, index, delta))
+
+    def _remove_merge_source(self, index: int):
+        self._set_merge_sources(self._merge_sources[:index] + self._merge_sources[index + 1:])
+
     def _set_merge_sources(self, paths):
-        self._merge_sources = paths
-        self._merge_row.set_subtitle(_summarize_files(paths))
-        self._merge_button.set_sensitive(self.tools["pdfunite"] and len(paths) >= 2)
+        self._merge_sources = tuple(paths)
+        self._merge_row.set_subtitle(_summarize_files(self._merge_sources))
+        self._merge_button.set_sensitive(self.tools["pdfunite"] and len(self._merge_sources) >= 2)
+        self._render_merge_queue()
         clear(self._merge_result)
 
     def _run_merge(self):
@@ -181,12 +283,15 @@ class Documents(Page):
 
             def done(path: Path):
                 self.window.toast(f"Merged {len(sources)} PDFs.")
-                self._merge_result.append(row("Saved merged PDF", str(path), "x-office-document-symbolic",
-                                              lambda: self.open_file(path)))
+                self._merge_result.append(result_card(
+                    self.window, path, title="Saved merged PDF",
+                    next_steps=self._pdf_next_steps(path),
+                ))
 
             self.window.work("Merging PDFs", lambda job: merge_pdfs(sources, output, job), done)
 
-        _save_file(self.window, "Save merged PDF", "merged.pdf", "PDF files", ("*.pdf",), save)
+        _save_file(self.window, "Save merged PDF", "merged.pdf", "PDF files", ("*.pdf",), save,
+                   initial_folder=sources[0].parent if sources else None)
 
     def _build_compress(self):
         box = vertical(14)
@@ -228,12 +333,16 @@ class Documents(Page):
                 path, before, after = result
                 summary = f"{format_size(before)} → {format_size(after)}"
                 self.window.toast(f"Compressed PDF ({summary}).")
-                self._compress_result.append(row("Saved compressed PDF", f"{summary}\n{path}",
-                                                 "x-office-document-symbolic", lambda: self.open_file(path)))
+                self._compress_result.append(result_card(
+                    self.window, path, title="Saved compressed PDF",
+                    before_bytes=before, after_bytes=after,
+                    next_steps=self._pdf_next_steps(path, include_compress=False),
+                ))
 
             self.window.work("Compressing PDF", lambda job: compress_pdf(source, output, preset, job), done)
 
-        _save_file(self.window, "Save compressed PDF", f"{source.stem}-compressed.pdf", "PDF files", ("*.pdf",), save)
+        _save_file(self.window, "Save compressed PDF", f"{source.stem}-compressed.pdf", "PDF files", ("*.pdf",), save,
+                   initial_folder=source.parent)
 
     def _build_images_to_pdf(self):
         box = vertical(14)
@@ -252,6 +361,8 @@ class Documents(Page):
             ),
         )
         box.append(group(self._img_pdf_row))
+        self._img_pdf_queue = vertical(6)
+        box.append(self._img_pdf_queue)
         self._img_pdf_button = button("_Create PDF…", self._run_images_to_pdf, True)
         self._img_pdf_button.set_sensitive(False)
         box.append(actions(self._img_pdf_button))
@@ -259,10 +370,31 @@ class Documents(Page):
         box.append(self._img_pdf_result)
         return box
 
+    def _render_image_queue(self):
+        clear(self._img_pdf_queue)
+        if self._image_sources:
+            self._img_pdf_queue.append(file_queue_list(
+                self._image_sources,
+                on_move=self._move_image_source,
+                on_remove=self._remove_image_source,
+                on_add_more=lambda: _pick_files(
+                    self.window, "Add images", "Images",
+                    ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.PNG", "*.JPG", "*.JPEG", "*.WEBP"),
+                    lambda more: self._set_image_sources(_merge_unique(self._image_sources, more)),
+                ),
+            ))
+
+    def _move_image_source(self, index: int, delta: int):
+        self._set_image_sources(_move_item(self._image_sources, index, delta))
+
+    def _remove_image_source(self, index: int):
+        self._set_image_sources(self._image_sources[:index] + self._image_sources[index + 1:])
+
     def _set_image_sources(self, paths):
-        self._image_sources = paths
-        self._img_pdf_row.set_subtitle(_summarize_files(paths))
-        self._img_pdf_button.set_sensitive(self.tools["pillow"] and bool(paths))
+        self._image_sources = tuple(paths)
+        self._img_pdf_row.set_subtitle(_summarize_files(self._image_sources))
+        self._img_pdf_button.set_sensitive(self.tools["pillow"] and bool(self._image_sources))
+        self._render_image_queue()
         clear(self._img_pdf_result)
 
     def _run_images_to_pdf(self):
@@ -273,12 +405,15 @@ class Documents(Page):
 
             def done(path: Path):
                 self.window.toast(f"Created PDF with {len(sources)} page(s).")
-                self._img_pdf_result.append(row("Saved PDF", str(path), "x-office-document-symbolic",
-                                                lambda: self.open_file(path)))
+                self._img_pdf_result.append(result_card(
+                    self.window, path, title="Saved PDF",
+                    next_steps=self._pdf_next_steps(path),
+                ))
 
             self.window.work("Creating PDF", lambda job: images_to_pdf(sources, output, job), done)
 
-        _save_file(self.window, "Save PDF", "images.pdf", "PDF files", ("*.pdf",), save)
+        _save_file(self.window, "Save PDF", "images.pdf", "PDF files", ("*.pdf",), save,
+                   initial_folder=sources[0].parent if sources else None)
 
     def _build_extract(self):
         box = vertical(14)
@@ -346,7 +481,8 @@ class Documents(Page):
 
             self.window.work("Saving text", lambda _job: write_new_text(output, text), done)
 
-        _save_file(self.window, "Save extracted text", f"{source.stem}.txt", "Text files", ("*.txt",), save)
+        _save_file(self.window, "Save extracted text", f"{source.stem}.txt", "Text files", ("*.txt",), save,
+                   initial_folder=source.parent)
 
     def _build_office(self):
         box = vertical(14)
@@ -412,12 +548,15 @@ class Documents(Page):
 
             def done(path: Path):
                 self.window.toast(f"Converted to {path.name}.")
-                self._office_result.append(row("Saved PDF", str(path), "x-office-document-symbolic",
-                                               lambda: self.open_file(path)))
+                self._office_result.append(result_card(
+                    self.window, path, title="Saved PDF",
+                    next_steps=self._pdf_next_steps(path),
+                ))
 
             self.window.work("Converting to PDF", lambda job: office_to_pdf(src, output, job), done)
 
-        _save_file(self.window, "Save PDF", f"{src.stem}.pdf", "PDF files", ("*.pdf",), save)
+        _save_file(self.window, "Save PDF", f"{src.stem}.pdf", "PDF files", ("*.pdf",), save,
+                   initial_folder=src.parent)
 
     def _run_pdf_to_word(self):
         src = self._p2w_src
@@ -429,12 +568,18 @@ class Documents(Page):
 
             def done(path: Path):
                 self.window.toast(f"Converted to {path.name}.")
-                self._office_result.append(row("Saved Word document", str(path), "x-office-document-symbolic",
-                                               lambda: self.open_file(path)))
+                self._office_result.append(result_card(
+                    self.window, path, title="Saved Word document",
+                    next_steps=(("Hash", lambda p=path: (
+                        self.window.navigate_tab("Dev Tools", "hash"),
+                        self.window.pages["Dev Tools"].load_hash_file(p),
+                    )),),
+                ))
 
             self.window.work("Converting PDF to Word", lambda job: pdf_to_word(src, output, job), done)
 
-        _save_file(self.window, "Save Word document", f"{src.stem}.docx", "Word document", ("*.docx",), save)
+        _save_file(self.window, "Save Word document", f"{src.stem}.docx", "Word document", ("*.docx",), save,
+                   initial_folder=src.parent)
 
     def _build_split_rotate(self):
         box = vertical(14)
@@ -477,12 +622,15 @@ class Documents(Page):
 
             def done(path: Path):
                 self.window.toast(f"Saved split PDF to {path.name}.")
-                self._sr_result.append(row("Saved PDF", str(path), "x-office-document-symbolic",
-                                           lambda: self.open_file(path)))
+                self._sr_result.append(result_card(
+                    self.window, path, title="Saved split PDF",
+                    next_steps=self._pdf_next_steps(path),
+                ))
 
             self.window.work("Splitting PDF", lambda job: split_pdf(src, output, pages, job), done)
 
-        _save_file(self.window, "Save split PDF", f"{src.stem}-pages.pdf", "PDF files", ("*.pdf",), save)
+        _save_file(self.window, "Save split PDF", f"{src.stem}-pages.pdf", "PDF files", ("*.pdf",), save,
+                   initial_folder=src.parent)
 
     def _run_rotate(self):
         src = self._sr_src
@@ -495,12 +643,15 @@ class Documents(Page):
 
             def done(path: Path):
                 self.window.toast(f"Rotated PDF {degrees}°.")
-                self._sr_result.append(row("Saved rotated PDF", str(path), "x-office-document-symbolic",
-                                           lambda: self.open_file(path)))
+                self._sr_result.append(result_card(
+                    self.window, path, title="Saved rotated PDF",
+                    next_steps=self._pdf_next_steps(path),
+                ))
 
             self.window.work("Rotating PDF", lambda job: rotate_pdf(src, output, degrees, job), done)
 
-        _save_file(self.window, "Save rotated PDF", f"{src.stem}-rotated.pdf", "PDF files", ("*.pdf",), save)
+        _save_file(self.window, "Save rotated PDF", f"{src.stem}-rotated.pdf", "PDF files", ("*.pdf",), save,
+                   initial_folder=src.parent)
 
     def _build_pdf_images(self):
         box = vertical(14)
@@ -612,12 +763,18 @@ class Documents(Page):
             def done(path: Path):
                 self._sec_pw.set_text("")
                 self.window.toast(f"Protected {path.name}.")
-                self._sec_result.append(row("Saved protected PDF", str(path), "changes-prevent-symbolic",
-                                            lambda: self.open_file(path)))
+                self._sec_result.append(result_card(
+                    self.window, path, title="Saved protected PDF",
+                    next_steps=(("Hash", lambda p=path: (
+                        self.window.navigate_tab("Dev Tools", "hash"),
+                        self.window.pages["Dev Tools"].load_hash_file(p),
+                    )),),
+                ))
 
             self.window.work("Protecting PDF", lambda job: protect_pdf(src, output, pw, job), done)
 
-        _save_file(self.window, "Save protected PDF", f"{src.stem}-protected.pdf", "PDF files", ("*.pdf",), save)
+        _save_file(self.window, "Save protected PDF", f"{src.stem}-protected.pdf", "PDF files", ("*.pdf",), save,
+                   initial_folder=src.parent)
 
     def _run_unlock(self):
         src = self._sec_src
@@ -631,12 +788,15 @@ class Documents(Page):
             def done(path: Path):
                 self._sec_pw.set_text("")
                 self.window.toast(f"Unlocked {path.name}.")
-                self._sec_result.append(row("Saved unlocked PDF", str(path), "x-office-document-symbolic",
-                                            lambda: self.open_file(path)))
+                self._sec_result.append(result_card(
+                    self.window, path, title="Saved unlocked PDF",
+                    next_steps=self._pdf_next_steps(path),
+                ))
 
             self.window.work("Unlocking PDF", lambda job: unlock_pdf(src, output, pw, job), done)
 
-        _save_file(self.window, "Save unlocked PDF", f"{src.stem}-unlocked.pdf", "PDF files", ("*.pdf",), save)
+        _save_file(self.window, "Save unlocked PDF", f"{src.stem}-unlocked.pdf", "PDF files", ("*.pdf",), save,
+                   initial_folder=src.parent)
 
 
 class Images(Page):
@@ -681,6 +841,16 @@ class Images(Page):
         self.views.add_titled(self._build_resize(), "resize", "Resize")
         self.views.add_titled(self._build_strip(), "strip", "Strip EXIF")
         self.body.append(self.results)
+        attach_file_drop(self, self._handle_drop)
+
+    def _handle_drop(self, paths: tuple[Path, ...]) -> bool:
+        image_exts = {".png", ".jpg", ".jpeg", ".webp"}
+        images = tuple(p for p in paths if p.suffix.casefold() in image_exts)
+        if images:
+            self._set_sources(_merge_unique(self._sources, images))
+            return True
+        self.window.route_dropped_path(paths[0])
+        return True
 
     def _sync_buttons(self):
         ready = self.has_pillow and bool(self._sources) and self._output_dir is not None
@@ -688,8 +858,10 @@ class Images(Page):
             widget.set_sensitive(ready)
 
     def _set_sources(self, paths):
-        self._sources = paths
-        self._files_row.set_subtitle(_summarize_files(paths))
+        self._sources = tuple(paths)
+        self._files_row.set_subtitle(_summarize_files(self._sources))
+        if self._output_dir is None and self._sources:
+            self._set_output_dir(self._sources[0].parent)
         self._sync_buttons()
         clear(self.results)
 
@@ -699,11 +871,33 @@ class Images(Page):
         self._sync_buttons()
         clear(self.results)
 
-    def _show_outputs(self, verb: str, outputs: tuple[Path, ...]):
+    def _show_outputs(self, verb: str, outputs: tuple[Path, ...], sources: tuple[Path, ...] = (), *, include_strip=True):
         clear(self.results)
         self.window.toast(f"{verb} {len(outputs)} image(s).")
-        self.results.append(group(*(row(p.name, str(p.parent), "image-x-generic-symbolic",
-                                        lambda path=p: self.open_file(path)) for p in outputs)))
+        steps = [
+            ("Images → PDF", lambda outs=outputs: (
+                self.window.navigate_tab("Documents", "images"),
+                self.window.pages["Documents"]._set_image_sources(outs),
+            )),
+        ]
+        if include_strip:
+            steps.append(("Strip EXIF", lambda outs=outputs: (
+                self.views.set_visible_child_name("strip"),
+                self._set_sources(outs),
+            )))
+        for idx, path in enumerate(outputs):
+            before = after = None
+            if idx < len(sources):
+                try:
+                    before = sources[idx].stat().st_size
+                    after = path.stat().st_size
+                except OSError:
+                    before = after = None
+            self.results.append(result_card(
+                self.window, path, title=f"{verb} image",
+                before_bytes=before, after_bytes=after,
+                next_steps=tuple(steps),
+            ))
 
     def _build_convert(self):
         box = vertical(14)
@@ -726,7 +920,7 @@ class Images(Page):
         self.window.work(
             "Converting images",
             lambda job: convert_images(sources, output_dir, fmt, quality=quality, job=job),
-            lambda outputs: self._show_outputs("Converted", outputs),
+            lambda outputs: self._show_outputs("Converted", outputs, sources),
         )
 
     def _build_resize(self):
@@ -768,7 +962,7 @@ class Images(Page):
                 quality=quality,
                 job=job,
             ),
-            lambda outputs: self._show_outputs("Resized", outputs),
+            lambda outputs: self._show_outputs("Resized", outputs, sources),
         )
 
     def _build_strip(self):
@@ -785,5 +979,5 @@ class Images(Page):
         self.window.work(
             "Stripping EXIF",
             lambda job: strip_exif(sources, output_dir, job=job),
-            lambda outputs: self._show_outputs("Cleaned", outputs),
+            lambda outputs: self._show_outputs("Cleaned", outputs, sources, include_strip=False),
         )

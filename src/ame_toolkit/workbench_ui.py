@@ -18,17 +18,20 @@ from .core.mediatools import (
     trim_or_compress_video,
     video_to_gif,
 )
-from .media_ui import _pick_file, _pick_files, _save_file
+from .media_ui import _merge_unique, _move_item, _pick_file, _pick_files, _save_file
 from .widgets import (
     Page,
     actions,
+    attach_file_drop,
     button,
     clear,
     copy_text as _copy,
+    file_queue_list,
     folder_row,
     group,
     label,
     listing,
+    result_card,
     row,
     tab_switcher,
     vertical,
@@ -61,6 +64,19 @@ class Archives(Page):
 
         self.views.add_titled(self._build_extract(), "extract", "Inspect & Extract")
         self.views.add_titled(self._build_create(), "create", "Create")
+        attach_file_drop(self, self._handle_drop)
+
+    def _handle_drop(self, paths: tuple[Path, ...]) -> bool:
+        if self.views.get_visible_child_name() == "create":
+            self._set_sources(_merge_unique(self._create_sources, paths))
+            return True
+        name = paths[0].name.casefold()
+        archive_suffixes = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tar.zst", ".tar", ".zip", ".7z", ".rar")
+        if any(name.endswith(s) for s in archive_suffixes):
+            self.load_archive(paths[0])
+            return True
+        self.window.route_dropped_path(paths[0])
+        return True
 
     def _build_extract(self):
         box = vertical(14)
@@ -102,6 +118,8 @@ class Archives(Page):
         self._extract_path = path
         self._inspect_path = path
         self._arch_row.set_subtitle(str(path))
+        if self._extract_dest is None:
+            self._set_dest(path.parent)
         self._inspect_btn.set_sensitive(True)
         self._extract_btn.set_sensitive(self._dest_dest_ready())
         self._run_inspect()
@@ -124,6 +142,14 @@ class Archives(Page):
             ratio = f" · ratio {info.compression_ratio:.0%}" if info.compression_ratio is not None else ""
             summary = f"{info.format} · {info.file_count} file(s) · {format_size(info.total_size)} uncompressed{ratio}"
             self._extract_result.append(label(summary, "heading"))
+            top_count = getattr(info, "top_level_count", 0)
+            if top_count >= 2:
+                badge = label(
+                    f"Flat archive ({top_count} loose top-level items) · Subfolder protection ON",
+                    "tarbomb-badge",
+                )
+                badge.set_halign(Gtk.Align.START)
+                self._extract_result.append(badge)
             shown = info.entries[:MAX_PREVIEW_ENTRIES]
             if len(info.entries) > MAX_PREVIEW_ENTRIES:
                 self._extract_result.append(label(
@@ -148,11 +174,15 @@ class Archives(Page):
         def done(result):
             target, count = result
             self.window.toast(f"Extracted {count} file(s).")
-            self._extract_result.append(row(
-                f"Extracted {count} file(s)",
-                str(target),
-                "folder-open-symbolic",
-                lambda: self.open_file(target),
+            self._extract_result.append(result_card(
+                self.window, target, title=f"Extracted {count} file(s)",
+                next_steps=(
+                    ("Inspect Storage", lambda p=target: (
+                        self.window.navigate("Storage"),
+                        self.window.pages["Storage"].scan(p),
+                    )),
+                    ("Organize", lambda p=target: self.window._open_folder_in("Organizer", p)),
+                ),
             ))
 
         self.window.work(
@@ -182,6 +212,8 @@ class Archives(Page):
             active=False,
         )
         box.append(group(self._sources_row, self._add_folder_row, self._fmt_row, self._skip_caches))
+        self._create_queue = vertical(6)
+        box.append(self._create_queue)
         self._create_btn = button("_Create archive…", self._run_create, True)
         self._create_btn.set_sensitive(False)
         box.append(actions(self._create_btn))
@@ -189,11 +221,36 @@ class Archives(Page):
         box.append(self._create_result)
         return box
 
+    def _render_create_queue(self):
+        clear(self._create_queue)
+        if self._create_sources:
+            self._create_queue.append(file_queue_list(
+                self._create_sources,
+                on_move=self._move_create_source,
+                on_remove=self._remove_create_source,
+                on_add_more=lambda: _pick_files(
+                    self.window, "Add files to archive", "All files", ("*",),
+                    lambda more: self._set_sources(_merge_unique(self._create_sources, more)),
+                ),
+            ))
+
+    def _move_create_source(self, index: int, delta: int):
+        self._set_sources(_move_item(self._create_sources, index, delta))
+
+    def _remove_create_source(self, index: int):
+        self._set_sources(self._create_sources[:index] + self._create_sources[index + 1:])
+
     def _set_sources(self, paths):
         self._create_sources = tuple(paths)
-        summary = paths[0].name if len(paths) == 1 else f"{len(paths)} items selected"
+        if not self._create_sources:
+            summary = "Choose one or more files"
+        elif len(self._create_sources) == 1:
+            summary = self._create_sources[0].name
+        else:
+            summary = f"{len(self._create_sources)} items selected"
         self._sources_row.set_subtitle(summary)
-        self._create_btn.set_sensitive(bool(paths))
+        self._create_btn.set_sensitive(bool(self._create_sources))
+        self._render_create_queue()
         clear(self._create_result)
 
     def _run_create(self):
@@ -209,11 +266,12 @@ class Archives(Page):
 
             def done(path: Path):
                 self.window.toast(f"Created {path.name}.")
-                self._create_result.append(row(
-                    "Saved archive",
-                    str(path),
-                    "package-x-generic-symbolic",
-                    lambda: self.open_file(path),
+                self._create_result.append(result_card(
+                    self.window, path, title="Saved archive",
+                    next_steps=(("Hash", lambda p=path: (
+                        self.window.navigate_tab("Dev Tools", "hash"),
+                        self.window.pages["Dev Tools"].load_hash_file(p),
+                    )),),
                 ))
 
             self.window.work(
@@ -222,7 +280,8 @@ class Archives(Page):
                 done,
             )
 
-        _save_file(self.window, "Save archive", default_name, "Archives", (f"*.{fmt}",), save)
+        _save_file(self.window, "Save archive", default_name, "Archives", (f"*.{fmt}",), save,
+                   initial_folder=sources[0].parent)
 
 
 class FileInspector(Page):
@@ -246,6 +305,7 @@ class FileInspector(Page):
 
         self.views.add_titled(self._build_inspect(), "inspect", "Magic Bytes")
         self.views.add_titled(self._build_sums(), "sums", "Verify SHA256SUMS")
+        attach_file_drop(self, lambda paths: (self.load_file(paths[0]), True)[1])
 
     def _build_inspect(self):
         box = vertical(14)
@@ -373,6 +433,14 @@ class Media(Page):
         self.views.add_titled(self._build_compress(), "compress", "Trim & Compress")
         self.views.add_titled(self._build_gif(), "gif", "Video → GIF")
         self.body.append(self.results)
+        attach_file_drop(self, self._handle_drop)
+
+    def _handle_drop(self, paths: tuple[Path, ...]) -> bool:
+        if paths[0].suffix.casefold() in {".mp4", ".mkv", ".mov", ".webm"}:
+            self.load_video(paths[0])
+            return True
+        self.window.route_dropped_path(paths[0])
+        return True
 
     def load_video(self, path: Path):
         self._source = path
@@ -403,12 +471,18 @@ class Media(Page):
 
             def done(path: Path):
                 self.window.toast(f"Extracted audio to {path.name}.")
-                self.results.append(row("Saved audio", str(path), "audio-x-generic-symbolic",
-                                        lambda: self.open_file(path)))
+                self.results.append(result_card(
+                    self.window, path, title="Saved audio",
+                    next_steps=(("Hash", lambda p=path: (
+                        self.window.navigate_tab("Dev Tools", "hash"),
+                        self.window.pages["Dev Tools"].load_hash_file(p),
+                    )),),
+                ))
 
             self.window.work("Extracting audio", lambda job: extract_audio(src, output, fmt=fmt, job=job), done)
 
-        _save_file(self.window, "Save audio", f"{src.stem}.{fmt}", "Audio", (f"*.{fmt}",), save)
+        _save_file(self.window, "Save audio", f"{src.stem}.{fmt}", "Audio", (f"*.{fmt}",), save,
+                   initial_folder=src.parent)
 
     def _build_compress(self):
         box = vertical(14)
@@ -442,8 +516,14 @@ class Media(Page):
                 path, before, after = result
                 summary = f"{format_size(before)} → {format_size(after)}"
                 self.window.toast(f"Compressed video ({summary}).")
-                self.results.append(row("Saved video", f"{summary}\n{path}", "video-x-generic-symbolic",
-                                        lambda: self.open_file(path)))
+                self.results.append(result_card(
+                    self.window, path, title="Saved video",
+                    before_bytes=before, after_bytes=after,
+                    next_steps=(("Hash", lambda p=path: (
+                        self.window.navigate_tab("Dev Tools", "hash"),
+                        self.window.pages["Dev Tools"].load_hash_file(p),
+                    )),),
+                ))
 
             self.window.work(
                 "Compressing video",
@@ -451,7 +531,8 @@ class Media(Page):
                 done,
             )
 
-        _save_file(self.window, "Save compressed video", f"{src.stem}-compressed.mp4", "MP4 video", ("*.mp4",), save)
+        _save_file(self.window, "Save compressed video", f"{src.stem}-compressed.mp4", "MP4 video", ("*.mp4",), save,
+                   initial_folder=src.parent)
 
     def _build_gif(self):
         box = vertical(14)
@@ -484,8 +565,13 @@ class Media(Page):
 
             def done(path: Path):
                 self.window.toast(f"Exported GIF to {path.name}.")
-                self.results.append(row("Saved GIF", str(path), "image-x-generic-symbolic",
-                                        lambda: self.open_file(path)))
+                self.results.append(result_card(
+                    self.window, path, title="Saved GIF",
+                    next_steps=(("Hash", lambda p=path: (
+                        self.window.navigate_tab("Dev Tools", "hash"),
+                        self.window.pages["Dev Tools"].load_hash_file(p),
+                    )),),
+                ))
 
             self.window.work(
                 "Exporting GIF",
@@ -493,4 +579,5 @@ class Media(Page):
                 done,
             )
 
-        _save_file(self.window, "Save GIF", f"{src.stem}.gif", "GIF image", ("*.gif",), save)
+        _save_file(self.window, "Save GIF", f"{src.stem}.gif", "GIF image", ("*.gif",), save,
+                   initial_folder=src.parent)

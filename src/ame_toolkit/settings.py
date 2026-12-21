@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 
 from .core.backup import DestinationId
-from .registry import DEFAULT_PINNED, VALID_TOOL_IDS
+from .registry import DEFAULT_PINNED, MAX_RECENT_TOOLS, VALID_RECENT_IDS, VALID_TOOL_IDS
 
 
 @dataclass(frozen=True)
@@ -15,6 +15,7 @@ class Settings:
     appearance: str = "system"
     backup_destination_id: DestinationId | None = None
     pinned_tools: tuple[str, ...] = DEFAULT_PINNED
+    recent_tools: tuple[str, ...] = ()
 
 
 def config_file() -> Path:
@@ -54,9 +55,16 @@ def load() -> Settings:
         if not isinstance(pinned, list) or any(not isinstance(item, str) for item in pinned):
             raise ValueError("Invalid pinned tools in preferences.")
         pinned_tools = tuple(dict.fromkeys(item for item in pinned if item in VALID_TOOL_IDS))
+    recent = values.get("recent_tools")
+    if recent is None:
+        recent_tools = ()
+    else:
+        if not isinstance(recent, list) or any(not isinstance(item, str) for item in recent):
+            raise ValueError("Invalid recent tools in preferences.")
+        recent_tools = tuple(dict.fromkeys(item for item in recent if item in VALID_RECENT_IDS))[:MAX_RECENT_TOOLS]
     return Settings(
         folder("organizer_folder"), destination, values.get("appearance", "system"),
-        identity, pinned_tools,
+        identity, pinned_tools, recent_tools,
     )
 
 
@@ -72,6 +80,8 @@ def save(settings: Settings):
         data["backup_destination_id"] = settings.backup_destination_id
     if settings.pinned_tools != DEFAULT_PINNED:
         data["pinned_tools"] = list(settings.pinned_tools)
+    if settings.recent_tools:
+        data["recent_tools"] = list(settings.recent_tools[:MAX_RECENT_TOOLS])
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False, mode="w", encoding="utf-8") as tmp:
         path = Path(tmp.name)
         try:

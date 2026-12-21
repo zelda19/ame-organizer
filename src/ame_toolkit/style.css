@@ -505,6 +505,62 @@ progressbar.critical progress { background-color: #F87171; }
   color: #FFFFFF;
 }
 
+/* Result chaining card & size delta pill */
+.result-card {
+  border-color: var(--wb-border);
+}
+
+.size-delta-pill {
+  font-family: monospace;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  border-radius: 999px;
+  padding: 2px 9px;
+  border: 1px solid #161614;
+}
+.size-delta-pill.delta-smaller {
+  background-color: var(--wb-mint);
+  color: var(--wb-mint-ink);
+}
+.size-delta-pill.delta-larger {
+  background-color: #FDE68A;
+  color: #161614;
+}
+.size-delta-pill.delta-same {
+  background-color: color-mix(in srgb, var(--wb-ink) 10%, var(--wb-card));
+  color: var(--wb-ink);
+  border-color: var(--wb-border);
+}
+
+.tarbomb-badge {
+  font-family: monospace;
+  font-size: 11px;
+  font-weight: 800;
+  background-color: #FDE68A;
+  color: #161614;
+  border: 1px solid #161614;
+  border-radius: 8px;
+  padding: 4px 10px;
+}
+
+.queue-row-btn {
+  padding: 3px 9px;
+  min-height: 26px;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 7px;
+}
+
+.next-step-btn {
+  border: 1px solid var(--wb-border);
+  background-color: color-mix(in srgb, var(--wb-amber) 22%, var(--wb-card));
+  color: var(--wb-ink);
+}
+.next-step-btn:hover {
+  background-color: color-mix(in srgb, var(--wb-amber) 38%, var(--wb-card));
+}
+
 /* Wrapping Sub-Tool Tabs */
 .tab-switcher {
   margin-bottom: 4px;

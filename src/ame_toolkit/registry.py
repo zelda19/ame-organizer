@@ -133,6 +133,74 @@ TOOLS: tuple[ToolSpec, ...] = (
 TOOL_MAP: dict[str, ToolSpec] = {tool.id: tool for tool in TOOLS}
 DEFAULT_PINNED: tuple[str, ...] = ("Storage", "Backup")
 VALID_TOOL_IDS: frozenset[str] = frozenset(tool.id for tool in TOOLS if tool.pinnable)
+MAX_RECENT_TOOLS = 5
+
+
+@dataclass(frozen=True)
+class SubToolSpec:
+    id: str
+    title: str
+    subtitle: str
+    page_id: str
+    tab_name: str
+    icon: str
+    keywords: tuple[str, ...] = ()
+    tone: str = "files"
+
+
+SUB_TOOLS: tuple[SubToolSpec, ...] = (
+    SubToolSpec("sub:docs:merge", "Merge PDF", "Combine multiple PDFs in order", "Documents", "merge", "x-office-document", ("pdf", "combine", "join", "merge"), "docs"),
+    SubToolSpec("sub:docs:compress", "Compress PDF", "Shrink PDF file size offline", "Documents", "compress", "x-office-document", ("pdf", "shrink", "ghostscript", "size"), "docs"),
+    SubToolSpec("sub:docs:office", "Word ↔ PDF", "Convert Office docs to PDF or DOCX", "Documents", "office", "x-office-document", ("word", "docx", "odt", "pptx", "xlsx", "libreoffice", "convert"), "docs"),
+    SubToolSpec("sub:docs:split", "Split & Rotate PDF", "Extract pages or rotate PDFs", "Documents", "split", "x-office-document", ("pdf", "split", "extract pages", "rotate"), "docs"),
+    SubToolSpec("sub:docs:pdf_images", "PDF → Images", "Render pages or extract embedded images", "Documents", "pdf_images", "x-office-document", ("pdf", "png", "jpeg", "render", "extract images"), "docs"),
+    SubToolSpec("sub:docs:protect", "Protect PDF", "Encrypt or unlock a PDF with password", "Documents", "protect", "changes-prevent", ("pdf", "password", "encrypt", "unlock", "lock"), "docs"),
+    SubToolSpec("sub:docs:images", "Images → PDF", "Combine PNG, JPEG, or WebP into a PDF", "Documents", "images", "x-office-document", ("images", "photos", "pdf", "combine"), "docs"),
+    SubToolSpec("sub:docs:extract", "Extract Text", "Read embedded text from a PDF", "Documents", "extract", "text-x-generic", ("pdf", "text", "copy", "pdftotext"), "docs"),
+    SubToolSpec("sub:images:strip", "Strip EXIF", "Remove camera and GPS metadata from photos", "Images", "strip", "image-x-generic", ("exif", "metadata", "privacy", "photo", "clean"), "images"),
+    SubToolSpec("sub:images:resize", "Resize Images", "Scale image dimensions locally", "Images", "resize", "image-x-generic", ("resize", "scale", "dimensions", "photo"), "images"),
+    SubToolSpec("sub:images:convert", "Convert Images", "Convert PNG, JPEG, or WebP", "Images", "convert", "image-x-generic", ("convert", "png", "jpg", "jpeg", "webp"), "images"),
+    SubToolSpec("sub:archives:extract", "Extract Archive", "Inspect and safely extract ZIP, 7z, tar.*", "Archives", "extract", "package-x-generic", ("unzip", "extract", "inspect", "zip", "tar", "7z", "rar"), "archives"),
+    SubToolSpec("sub:archives:create", "Create Archive", "Pack files or folders into an archive", "Archives", "create", "package-x-generic", ("zip", "tar.gz", "tar.zst", "pack", "archive"), "archives"),
+    SubToolSpec("sub:media:audio", "Video → Audio", "Extract MP3 or WAV track from video", "Media", "audio", "audio-x-generic", ("audio", "mp3", "wav", "extract", "video", "ffmpeg"), "media"),
+    SubToolSpec("sub:media:compress", "Compress Video", "Trim or shrink video with ffmpeg", "Media", "compress", "video-x-generic", ("video", "trim", "compress", "mp4", "crf", "ffmpeg"), "media"),
+    SubToolSpec("sub:media:gif", "Video → GIF", "Export a crisp palette GIF clip", "Media", "gif", "image-x-generic", ("gif", "video", "clip", "export", "ffmpeg"), "media"),
+    SubToolSpec("sub:dev:hash", "SHA-256 Hash", "Compute or verify file and text checksums", "Dev Tools", "hash", "security-high", ("sha256", "sha512", "md5", "checksum", "hash", "verify"), "dev"),
+    SubToolSpec("sub:dev:format", "JSON / TOML", "Pretty-print, minify, or validate", "Dev Tools", "format", "utilities-terminal", ("json", "toml", "format", "minify", "validate", "pretty"), "dev"),
+    SubToolSpec("sub:dev:csv", "CSV ↔ JSON", "Convert between CSV and JSON", "Dev Tools", "csv", "utilities-terminal", ("csv", "json", "convert", "table"), "dev"),
+    SubToolSpec("sub:dev:encode", "JWT / Base64", "Decode JWTs and encode/decode Base64 or URLs", "Dev Tools", "encode", "utilities-terminal", ("jwt", "base64", "url", "encode", "decode", "token"), "dev"),
+    SubToolSpec("sub:dev:regex", "Regex Tester", "Test regular expressions offline", "Dev Tools", "regex", "utilities-terminal", ("regex", "regexp", "pattern", "match"), "dev"),
+    SubToolSpec("sub:dev:diff", "Text Diff", "Compare two snippets line by line", "Dev Tools", "diff", "utilities-terminal", ("diff", "compare", "text", "lines"), "dev"),
+    SubToolSpec("sub:dev:text", "Text Cleaner", "Trim, dedupe, sort, and change case", "Dev Tools", "text", "utilities-terminal", ("clean", "trim", "dedupe", "sort", "case", "snake", "camel"), "dev"),
+    SubToolSpec("sub:dev:generate", "Password Generator", "Generate CSPRNG passwords, tokens and UUIDs", "Dev Tools", "generate", "utilities-terminal", ("password", "token", "uuid", "random", "generate"), "dev"),
+)
+
+SUB_TOOL_MAP: dict[str, SubToolSpec] = {item.id: item for item in SUB_TOOLS}
+VALID_RECENT_IDS: frozenset[str] = frozenset(TOOL_MAP) | frozenset(SUB_TOOL_MAP)
+
+
+def resolve_launch_target(target_id: str) -> tuple[str, str | None] | None:
+    if target_id in SUB_TOOL_MAP:
+        item = SUB_TOOL_MAP[target_id]
+        return item.page_id, item.tab_name
+    if target_id in TOOL_MAP:
+        return target_id, None
+    return None
+
+
+def search_palette(query: str) -> tuple[ToolSpec | SubToolSpec, ...]:
+    terms = query.strip().casefold().split()
+    if not terms:
+        return (*TOOLS, *SUB_TOOLS)
+    matches = []
+    for item in (*SUB_TOOLS, *TOOLS):
+        extra = (item.category,) if isinstance(item, ToolSpec) else (item.page_id,)
+        haystack = " ".join((item.title, item.subtitle, *extra, *item.keywords)).casefold()
+        if all(term in haystack for term in terms):
+            score = 0 if item.title.casefold().startswith(terms[0]) else (1 if isinstance(item, SubToolSpec) else 2)
+            matches.append((score, item))
+    matches.sort(key=lambda pair: pair[0])
+    return tuple(item for _, item in matches)
 
 
 def shortcut_label(tool: ToolSpec) -> str | None:

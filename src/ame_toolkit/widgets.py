@@ -15,6 +15,149 @@ def copy_text(window, text: str, message: str = "Copied to clipboard."):
     window.toast(message)
 
 
+def open_path(window, path: Path):
+    launcher = Gtk.FileLauncher(file=Gio.File.new_for_path(str(path)))
+
+    def opened(launcher, result):
+        try:
+            launcher.launch_finish(result)
+        except GLib.Error as error:
+            window.error(f"Could not open {path}\n{error}")
+
+    launcher.launch(window, None, opened)
+
+
+def size_delta_info(before_bytes: int, after_bytes: int) -> tuple[str, str]:
+    from .core.inspect import format_size
+
+    base = f"{format_size(before_bytes)} → {format_size(after_bytes)}"
+    if before_bytes <= 0:
+        return base, "delta-same"
+    pct = round(((after_bytes - before_bytes) / before_bytes) * 100)
+    if after_bytes < before_bytes:
+        return f"{base} ({pct}%)", "delta-smaller"
+    if after_bytes > before_bytes:
+        return f"{base} (+{pct}%)", "delta-larger"
+    return f"{base} (0%)", "delta-same"
+
+
+def result_card(
+    window,
+    path: Path,
+    *,
+    title: str | None = None,
+    before_bytes: int | None = None,
+    after_bytes: int | None = None,
+    next_steps=(),
+):
+    is_dir = path.is_dir()
+    card = vertical(10)
+    card.add_css_class("wb-panel")
+    card.add_css_class("result-card")
+
+    top = Gtk.Box(spacing=12, valign=Gtk.Align.CENTER)
+    icon_name = "folder-open-symbolic" if is_dir else "emblem-ok-symbolic"
+    top.append(badge_icon(icon_name, "dev" if not is_dir else "files", size=30, pixel_size=16))
+
+    text_col = vertical(2)
+    text_col.set_hexpand(True)
+    header_line = Adw.WrapBox(child_spacing=8, line_spacing=4)
+    heading = label(title or ("Saved folder" if is_dir else "Saved file"), "heading")
+    header_line.append(heading)
+    if before_bytes is not None and after_bytes is not None:
+        delta_text, delta_cls = size_delta_info(before_bytes, after_bytes)
+        pill = Gtk.Label(label=delta_text, css_classes=["size-delta-pill", delta_cls], valign=Gtk.Align.CENTER)
+        header_line.append(pill)
+    text_col.append(header_line)
+    text_col.append(label(path.name, "body"))
+    text_col.append(label(str(path), "caption", "hint"))
+    top.append(text_col)
+    card.append(top)
+
+    btn_widgets = []
+    open_btn = button("Open", lambda p=path: open_path(window, p))
+    open_btn.add_css_class("queue-row-btn")
+    btn_widgets.append(open_btn)
+
+    folder_target = path if is_dir else path.parent
+    show_btn = button("Show in folder", lambda p=folder_target: open_path(window, p))
+    show_btn.add_css_class("queue-row-btn")
+    btn_widgets.append(show_btn)
+
+    copy_btn = button("Copy path", lambda p=path: copy_text(window, str(p), "Copied path."))
+    copy_btn.add_css_class("queue-row-btn")
+    btn_widgets.append(copy_btn)
+
+    for step_label, callback in next_steps:
+        text = step_label if step_label.endswith("→") else f"{step_label} →"
+        step_btn = button(text, callback)
+        step_btn.add_css_class("queue-row-btn")
+        step_btn.add_css_class("next-step-btn")
+        btn_widgets.append(step_btn)
+
+    card.append(actions(*btn_widgets))
+    return card
+
+
+def attach_file_drop(widget, on_paths, *, highlight=False):
+    drop_target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+    if highlight:
+        drop_target.connect("enter", lambda *_: (widget.add_css_class("drop-hover"), Gdk.DragAction.COPY)[1])
+        drop_target.connect("leave", lambda *_: widget.remove_css_class("drop-hover"))
+
+    def on_drop(_target, value, _x, _y):
+        if highlight:
+            widget.remove_css_class("drop-hover")
+        if isinstance(value, Gdk.FileList):
+            paths = tuple(Path(p) for f in value.get_files() if (p := f.get_path()))
+            if paths:
+                return bool(on_paths(paths))
+        return False
+
+    drop_target.connect("drop", on_drop)
+    widget.add_controller(drop_target)
+    return drop_target
+
+
+def file_queue_list(paths: tuple[Path, ...], *, on_move, on_remove, on_add_more=None, add_label="Add more…"):
+    box = vertical(6)
+    if not paths:
+        return box
+    rows = []
+    total = len(paths)
+    for idx, path in enumerate(paths):
+        item = Adw.ActionRow(title=path.name, subtitle=str(path.parent), use_markup=False)
+        item.add_prefix(Gtk.Image(gicon=file_icon(path), pixel_size=18, css_classes=["accent"]))
+        controls = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+
+        up_btn = Gtk.Button(label="↑", tooltip_text="Move up", css_classes=["flat", "queue-row-btn"])
+        up_btn.update_property([Gtk.AccessibleProperty.LABEL], [f"Move {path.name} up"])
+        up_btn.set_sensitive(idx > 0)
+        up_btn.connect("clicked", lambda _, i=idx: on_move(i, -1))
+
+        down_btn = Gtk.Button(label="↓", tooltip_text="Move down", css_classes=["flat", "queue-row-btn"])
+        down_btn.update_property([Gtk.AccessibleProperty.LABEL], [f"Move {path.name} down"])
+        down_btn.set_sensitive(idx < total - 1)
+        down_btn.connect("clicked", lambda _, i=idx: on_move(i, 1))
+
+        rm_btn = Gtk.Button(label="×", tooltip_text="Remove", css_classes=["flat", "queue-row-btn"])
+        rm_btn.update_property([Gtk.AccessibleProperty.LABEL], [f"Remove {path.name}"])
+        rm_btn.connect("clicked", lambda _, i=idx: on_remove(i))
+
+        controls.append(up_btn)
+        controls.append(down_btn)
+        controls.append(rm_btn)
+        item.add_suffix(controls)
+        rows.append(item)
+    box.append(group(*rows))
+    if on_add_more is not None:
+        add_btn = button(add_label, on_add_more)
+        add_btn.add_css_class("queue-row-btn")
+        add_btn.set_halign(Gtk.Align.START)
+        box.append(add_btn)
+    return box
+
+
 def vertical(spacing=12):
     return Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
 

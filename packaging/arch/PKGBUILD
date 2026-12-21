@@ -1,5 +1,5 @@
 pkgname=ame-toolkit
-pkgver=2.0.1
+pkgver=2.0.2
 pkgrel=1
 pkgdesc="Native file, backup and project tools for Linux"
 arch=('any')

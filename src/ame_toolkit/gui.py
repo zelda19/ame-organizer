@@ -1,6 +1,8 @@
 from dataclasses import replace
 import os
 from pathlib import Path
+import sys
+import tempfile
 from threading import Thread
 from time import monotonic
 
@@ -12,14 +14,14 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
 from . import settings
 from .core.jobs import Cancelled, Job
-from .widgets import badge_icon, button, inset, label
+from .widgets import attach_file_drop, badge_icon, button, inset, label
 
 APP_ID = "io.github.zelda19.AmeToolkit"
 
 
 class Application(Adw.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID)
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_OPEN)
         self._css_loaded = False
 
     def do_activate(self):
@@ -36,6 +38,12 @@ class Application(Adw.Application):
             self._css_loaded = True
         window = self.get_active_window() or Window(self)
         window.present()
+        return window
+
+    def do_open(self, files, _n_files, _hint):
+        window = self.do_activate()
+        if files and (path := files[0].get_path()):
+            GLib.idle_add(window.route_dropped_path, Path(path))
 
 
 class _LazyPages(dict):
@@ -57,7 +65,15 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         from importlib import import_module
         from .drives import DriveMonitor
-        from .registry import TOOL_MAP, search_tools, shortcut_label
+        from .registry import (
+            MAX_RECENT_TOOLS,
+            SUB_TOOL_MAP,
+            TOOL_MAP,
+            resolve_launch_target,
+            search_palette,
+            search_tools,
+            shortcut_label,
+        )
 
         is_test = os.getenv("AME_TEST_GUI") == "1"
         super().__init__(
@@ -69,6 +85,8 @@ class Window(Adw.ApplicationWindow):
         if not is_test:
             self.maximize()
         self.job = None
+        self._progress_timer = None
+        self._temp_files: list[Path] = []
         self.drives = ()
         self.drive_monitor = DriveMonitor(
             self,
@@ -172,7 +190,12 @@ class Window(Adw.ApplicationWindow):
         self.footer.connect("row-activated", lambda _, item: self.navigate(item.get_name()))
         side.add_bottom_bar(self.footer)
         self.search_tools = search_tools
+        self.search_palette = search_palette
         self.shortcut_label = shortcut_label
+        self._tool_map = TOOL_MAP
+        self._sub_tool_map = SUB_TOOL_MAP
+        self._resolve_launch = resolve_launch_target
+        self._max_recent = MAX_RECENT_TOOLS
         def make_factory(module_name, cls_name):
             return lambda win: getattr(import_module(f".{module_name}", __package__), cls_name)(win)
 
@@ -265,6 +288,10 @@ class Window(Adw.ApplicationWindow):
         self.shortcut("fullscreen", "F11", self.toggle_fullscreen)
         self.shortcut("close", "<Control>q", self.close)
         self.shortcut("cancel", "Escape", self.cancel)
+        attach_file_drop(self.stack, lambda paths: (self.route_dropped_path(paths[0]), True)[1])
+        paste_keys = Gtk.EventControllerKey()
+        paste_keys.connect("key-pressed", self._on_window_key)
+        self.add_controller(paste_keys)
         self.activity = inset(Gtk.Box(spacing=12), 12)
         self.spinner = Gtk.Spinner(spinning=False)
         self.activity.append(self.spinner)
@@ -281,11 +308,89 @@ class Window(Adw.ApplicationWindow):
         if problem:
             GLib.idle_add(self.error, problem)
 
+    def _stop_progress_timer(self):
+        if self._progress_timer is not None:
+            GLib.source_remove(self._progress_timer)
+            self._progress_timer = None
+
     def _cleanup(self, *_):
+        self._stop_progress_timer()
+        for tmp in self._temp_files:
+            tmp.unlink(missing_ok=True)
+        self._temp_files.clear()
         if self._style_handler:
             self._style_manager.disconnect(self._style_handler)
             self._style_handler = None
         self.drive_monitor.close()
+
+    def _on_window_key(self, _ctrl, keyval, _keycode, state):
+        if not (state & Gdk.ModifierType.CONTROL_MASK) or keyval not in (Gdk.KEY_v, Gdk.KEY_V):
+            return False
+        if self.job or self.get_visible_dialog():
+            return False
+        current = self.stack.get_visible_child_name()
+        if current not in ("Home", "Images"):
+            return False
+        focus = self.get_focus()
+        if isinstance(focus, (Gtk.Editable, Gtk.TextView)):
+            return False
+        self._paste_clipboard(current)
+        return True
+
+    def _paste_clipboard(self, current_page: str):
+        display = Gdk.Display.get_default()
+        if display is None:
+            return
+        clipboard = display.get_clipboard()
+        formats = clipboard.get_formats()
+
+        if formats.contain_gtype(Gdk.FileList):
+            def on_files(cb, result):
+                try:
+                    value = cb.read_value_finish(result)
+                except GLib.Error:
+                    return
+                if not isinstance(value, Gdk.FileList):
+                    return
+                paths = tuple(Path(p) for f in value.get_files() if (p := f.get_path()))
+                if not paths:
+                    return
+                if current_page == "Images":
+                    self.pages["Images"]._handle_drop(paths)
+                else:
+                    self.route_dropped_path(paths[0])
+
+            clipboard.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, on_files)
+            return
+
+        if formats.contain_gtype(Gdk.Texture):
+            def on_texture(cb, result):
+                try:
+                    texture = cb.read_texture_finish(result)
+                except GLib.Error:
+                    return
+                if texture is None:
+                    return
+                runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+                temp_dir = runtime if runtime and Path(runtime).is_dir() else tempfile.gettempdir()
+                with tempfile.NamedTemporaryFile(
+                    dir=temp_dir, prefix="ame-paste-", suffix=".png", delete=False
+                ) as tmp:
+                    path = Path(tmp.name)
+                try:
+                    texture.save_to_png(str(path))
+                except GLib.Error as error:
+                    path.unlink(missing_ok=True)
+                    self.error(f"Could not save pasted image.\n{error}")
+                    return
+                self._temp_files.append(path)
+                if current_page == "Images":
+                    self.pages["Images"]._set_sources((path,))
+                    self.toast("Pasted clipboard image into Images.")
+                else:
+                    self.route_dropped_path(path)
+
+            clipboard.read_texture_async(None, on_texture)
 
     def get_page(self, name: str):
         return self.pages[name]
@@ -437,6 +542,9 @@ class Window(Adw.ApplicationWindow):
         self.navigate(page_name)
 
     def route_dropped_path(self, path: Path):
+        if not path.exists():
+            self.error(f"Path not found: {path}")
+            return
         actions_list = self.drop_actions_for(path)
         if not actions_list:
             return
@@ -483,11 +591,24 @@ class Window(Adw.ApplicationWindow):
         if hasattr(self, "header_hints"):
             self.header_hints.set_visible(not collapsed)
 
+    def record_recent_tool(self, target_id: str):
+        if not self._resolve_launch(target_id):
+            return
+        updated = tuple(dict.fromkeys((target_id, *self.settings.recent_tools)))[:self._max_recent]
+        if updated == self.settings.recent_tools:
+            return
+        prefs = replace(self.settings, recent_tools=updated)
+        try:
+            settings.save(prefs)
+        except OSError:
+            return
+        self.settings = prefs
+
     def open_palette(self):
         if self.job or self.get_visible_dialog():
             return
         dialog = Adw.Dialog(title="Quick launch", content_width=460, content_height=420)
-        search = Gtk.SearchEntry(placeholder_text="Search tools, actions or keywords…",
+        search = Gtk.SearchEntry(placeholder_text="Search tools, sub-tools or keywords…",
                                  margin_start=12, margin_end=12, margin_top=8, margin_bottom=8)
         results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["boxed-list"],
                               activate_on_single_click=True)
@@ -500,23 +621,50 @@ class Window(Adw.ApplicationWindow):
         view.add_top_bar(Adw.HeaderBar())
         dialog.set_child(view)
 
-        def launch(tool_id):
+        def launch(target_id):
+            if not target_id:
+                return
+            target = self._resolve_launch(target_id)
+            if not target:
+                return
             dialog.force_close()
-            self.navigate(tool_id)
+            self.record_recent_tool(target_id)
+            page_id, tab_name = target
+            if tab_name:
+                self.navigate_tab(page_id, tab_name)
+            else:
+                self.navigate(page_id)
+
+        def make_row(spec, *, recent=False):
+            subtitle = spec.subtitle
+            if hasattr(spec, "page_id"):
+                subtitle = f"{spec.page_id}  ·  {subtitle}"
+            elif accel := self.shortcut_label(spec):
+                subtitle = f"{subtitle}  ·  {accel}"
+            if recent:
+                subtitle = f"Recent  ·  {subtitle}"
+            item = Adw.ActionRow(use_markup=False, activatable=True)
+            item.set_title(spec.title)
+            item.set_subtitle(subtitle)
+            item.set_name(spec.id)
+            item.add_prefix(Gtk.Image(icon_name=f"{spec.icon}-symbolic", css_classes=["accent"]))
+            return item
 
         def populate(*_):
             while child := results.get_first_child():
                 results.remove(child)
-            matches = self.search_tools(search.get_text())
-            for tool in matches:
-                subtitle = tool.subtitle
-                if accel := self.shortcut_label(tool):
-                    subtitle = f"{subtitle}  ·  {accel}"
-                item = Adw.ActionRow(title=tool.title, subtitle=subtitle, use_markup=False,
-                                     activatable=True)
-                item.set_name(tool.id)
-                item.add_prefix(Gtk.Image(icon_name=f"{tool.icon}-symbolic", css_classes=["accent"]))
-                results.append(item)
+            query = search.get_text().strip()
+            seen = set()
+            if not query and self.settings.recent_tools:
+                for rid in self.settings.recent_tools:
+                    spec = self._sub_tool_map.get(rid) or self._tool_map.get(rid)
+                    if spec and rid not in seen:
+                        results.append(make_row(spec, recent=True))
+                        seen.add(rid)
+            matches = self.search_palette(query)
+            for spec in matches:
+                if spec.id not in seen:
+                    results.append(make_row(spec))
             if first := results.get_row_at_index(0):
                 results.select_row(first)
 
@@ -621,6 +769,7 @@ class Window(Adw.ApplicationWindow):
     def cancel(self):
         if self.job:
             self.job.cancelled.set()
+            self._stop_progress_timer()
             self.stop.set_sensitive(False)
             self.progress.set_text("Stopping safely…")
 
@@ -628,10 +777,23 @@ class Window(Adw.ApplicationWindow):
         if self.job:
             return
         last = 0
+        started = monotonic()
+        current_label = title
+
+        def tick():
+            if self.job is not job or job.cancelled.is_set():
+                self._progress_timer = None
+                return False
+            elapsed = monotonic() - started
+            self.progress.set_text(f"{current_label} · {elapsed:.1f}s")
+            return True
 
         def update(message):
+            nonlocal current_label
             if self.job is job and not job.cancelled.is_set():
-                self.progress.set_text(message)
+                current_label = message
+                elapsed = monotonic() - started
+                self.progress.set_text(f"{current_label} · {elapsed:.1f}s")
 
         def progress(count, total, path):
             nonlocal last
@@ -642,6 +804,7 @@ class Window(Adw.ApplicationWindow):
                 GLib.idle_add(update, f"{title} · {status}")
 
         def complete(value, problem):
+            self._stop_progress_timer()
             self.job = None
             self.spinner.set_spinning(False)
             self.content_view.set_reveal_bottom_bars(False)
@@ -666,6 +829,8 @@ class Window(Adw.ApplicationWindow):
 
         self.job = job = Job(progress)
         self.progress.set_text(title)
+        self._stop_progress_timer()
+        self._progress_timer = GLib.timeout_add(250, tick)
         self.spinner.set_spinning(True)
         self.content_view.set_reveal_bottom_bars(True)
         self.stop.set_sensitive(True)
@@ -676,6 +841,7 @@ class Window(Adw.ApplicationWindow):
         Thread(target=worker, name="ame-file-task").start()
 
 
-def run():
+def run(initial_path: Path | None = None):
     GLib.set_application_name("Ame Toolkit")
-    return Application().run([])
+    argv = [sys.argv[0], str(initial_path)] if initial_path is not None else []
+    return Application().run(argv)

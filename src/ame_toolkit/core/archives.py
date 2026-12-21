@@ -65,6 +65,19 @@ class ArchiveInfo:
             return None
         return round(self.archive_size / self.total_size, 3)
 
+    @property
+    def top_level_count(self) -> int:
+        return count_top_level_items(self.entries)
+
+
+def count_top_level_items(entries: tuple[ArchiveEntry, ...]) -> int:
+    roots = set()
+    for entry in entries:
+        parts = [p for p in entry.name.replace("\\", "/").lstrip("/").split("/") if p and p != "."]
+        if parts:
+            roots.add(parts[0])
+    return len(roots)
+
 
 def check_archive_tools() -> dict[str, bool]:
     return {
