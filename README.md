@@ -1,6 +1,6 @@
 # Linux Desktop Toolkit
 
-[![Version](https://img.shields.io/badge/version-2.0.2-blue)](GUIDE.md)
+[![Version](https://img.shields.io/badge/version-2.1.0-blue)](GUIDE.md)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](GUIDE.md)
 [![AppImage](https://img.shields.io/badge/format-AppImage-555555)](GUIDE.md#portable-appimage)
@@ -20,19 +20,26 @@ An all-in-one offline desktop app for everyday file, document, media, and storag
 
 | Area | What you can do |
 | --- | --- |
+| **Smart Workflows** | Save and run allowlisted multi-step local file pipelines (resume prep, photo privacy, schoolwork PDFs, project archives, gaming clips) with preview before apply. |
 | **Files & Folders** | Organize downloads, rename files in bulk, find duplicates, and jump to recent files. |
 | **Storage & Backups** | Monitor internal and external drives with low-space warnings, mount/eject USBs, and create safe dated folder backups. |
 | **Archives** | Preview archive contents before extracting `.zip`, `.tar.*`, `.7z`, and `.rar` files, or pack folders into new archives. |
 | **PDFs & Office** | Merge, compress, split, rotate, password-protect, convert Word/Office documents to PDF, and convert PDFs to Word or images. |
-| **Images & Video** | Convert or resize photos, strip camera/location info (EXIF), extract audio from videos, trim or compress clips, and create GIFs. |
+| **Images & Video** | Extract video frames as PNG, JPEG, or WebP, convert or resize photos, strip photo metadata, extract audio, trim clips, and create GIFs. |
 | **Developer & Security** | Check file hashes, format JSON/TOML/CSV, test regex, compare text, generate strong passwords, and inspect unknown files. |
 | **Notes & Projects** | Keep searchable local notes, check Git status on project folders, and view system services. |
 
 ## Quick start
 
-Drop any file or folder onto the Home screen (or any active tool page, press `Ctrl+O`, or paste with `Ctrl+V`) and the app will suggest or load the right tool automatically. You can also choose **Open With → Ame Toolkit** in your file manager.
+Drop files or folders onto Home or a tool page, choose multiple files with `Ctrl+O`, or copy files in your file manager and paste them with `Ctrl+V`. You can also select multiple files and choose **Open With → Ame Toolkit** in your file manager.
+
+In **Review selection**, check file names, counts, and total size, then add, remove, or reorder items. Merge PDFs in the displayed order, resize or convert photos together, strip EXIF, combine images into a PDF, or archive a mix of files and folders. Each action shows how many items it uses. The review stays available from the header while you work in a tool.
 
 Press `Ctrl+K` anytime to search tools and sub-tools, or press `Ctrl+K` then `Enter` to repeat your last-used tool. After finishing a task, use the result card's **Open**, **Show in folder**, **Copy path**, or **Next step →** buttons to jump straight to the next tool.
+
+### Extract video frames
+
+Open **Images → Extract Frames** and drop a video or choose one with the file picker. Preview the video, use the arrow keys to step through frames, and save one frame or extract a batch by frame count, time interval, or selected range. FFmpeg and FFprobe run locally. **Convert Images** includes optional resizing, and **Strip Metadata** removes image metadata.
 
 ## Download & Install
 
@@ -43,8 +50,8 @@ Download the AppImage, right-click it → **Properties** → turn on **Allow exe
 Or run it from a terminal:
 
 ```bash
-chmod +x Ame-Toolkit-2.0.2-x86_64.AppImage
-./Ame-Toolkit-2.0.2-x86_64.AppImage
+chmod +x Ame-Toolkit-2.1.0-x86_64.AppImage
+./Ame-Toolkit-2.1.0-x86_64.AppImage
 ```
 
 If FUSE isn't installed on your system, add `--appimage-extract-and-run` before any command-line arguments.
@@ -52,7 +59,7 @@ If FUSE isn't installed on your system, add `--appimage-extract-and-run` before 
 ### Arch Linux
 
 ```bash
-sudo pacman -U ./ame-toolkit-2.0.2-1-any.pkg.tar.zst
+sudo pacman -U ./ame-toolkit-2.1.0-1-any.pkg.tar.zst
 ```
 
 ### Run from source

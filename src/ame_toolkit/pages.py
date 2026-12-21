@@ -1,7 +1,7 @@
 from dataclasses import replace
 from pathlib import Path
 
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk
 
 from . import __version__, settings
 from .core.activity import history
@@ -14,6 +14,8 @@ from .widgets import (
     Page,
     action_chip,
     actions,
+    animate_progress,
+    attach_file_drop,
     button,
     clear,
     drive_card,
@@ -56,6 +58,9 @@ class Home(Page):
         self.body.set_margin_top(16)
         self.body.set_margin_bottom(18)
         self._loaded_drives = False
+        self._drive_fractions: dict[str, float] = {}
+        self._workflows_signature = None
+        self._rendered_drives = None
 
         self.hero = Gtk.Box(spacing=32, homogeneous=False)
         hero_left = vertical(8)
@@ -122,7 +127,7 @@ class Home(Page):
         drop_top.append(drop_head)
 
         drop_desc = Gtk.Label(
-            label="We’ll detect the file type and suggest the right tools instantly.",
+            label="See which tools can work with the files and folders you choose.",
             xalign=0,
             wrap=True,
             css_classes=["drop-desc"],
@@ -138,11 +143,12 @@ class Home(Page):
         drop_actions.set_margin_top(2)
         choose_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
         choose_box.append(Gtk.Label(label="↑"))
-        choose_box.append(Gtk.Label(label="Choose file"))
+        choose_box.append(Gtk.Label(label="Choose files"))
         choose_btn = Gtk.Button(child=choose_box, css_classes=["drop-choose-btn"])
         choose_btn.connect("clicked", lambda _: window.open_file_dialog())
         drop_actions.append(choose_btn)
-        hint_lbl = Gtk.Label(label="Drop a file or press Ctrl+O", css_classes=["drop-hint-inline"])
+        drop_actions.append(button("Choose folders", lambda: window.pick_drop_inputs(folders=True)))
+        hint_lbl = Gtk.Label(label="Drop files or press Ctrl+O", css_classes=["drop-hint-inline"])
         hint_lbl.set_valign(Gtk.Align.CENTER)
         drop_actions.append(hint_lbl)
         drop_top.append(drop_actions)
@@ -158,19 +164,7 @@ class Home(Page):
         stats.append(self.stat_uploads[0])
         drop_card.append(stats)
 
-        drop_target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
-        drop_target.connect("enter", lambda *_: (drop_card.add_css_class("drop-hover"), Gdk.DragAction.COPY)[1])
-        drop_target.connect("leave", lambda *_: drop_card.remove_css_class("drop-hover"))
-        def on_drop(_target, value, _x, _y):
-            drop_card.remove_css_class("drop-hover")
-            if isinstance(value, Gdk.FileList):
-                files = value.get_files()
-                if files and (path := files[0].get_path()):
-                    self.window.route_dropped_path(Path(path))
-                    return True
-            return False
-        drop_target.connect("drop", on_drop)
-        drop_card.add_controller(drop_target)
+        attach_file_drop(drop_card, window.route_dropped_paths, highlight=True)
 
         self.hero.append(drop_card)
         self.body.append(self.hero)
@@ -203,7 +197,7 @@ class Home(Page):
             ("Strip EXIF", "Remove metadata", "image-x-generic-symbolic", "images",
              lambda: window.navigate_tab("Images", "strip")),
             ("Resize Images", "Scale dimensions", "image-x-generic-symbolic", "images",
-             lambda: window.navigate_tab("Images", "resize")),
+             lambda: (window.navigate_tab("Images", "convert"), window.pages["Images"].open_resize())),
             ("Video → Audio", "Extract MP3 or WAV", "audio-x-generic-symbolic", "media",
              lambda: window.navigate_tab("Media", "audio")),
             ("JSON / TOML", "Format & validate", "utilities-terminal-symbolic", "dev",
@@ -219,6 +213,28 @@ class Home(Page):
             self.quick_grid.append(action_chip(title, icon, tone, cb, subtitle=subtitle))
         quick_sec.append(self.quick_grid)
         self.body.append(quick_sec)
+
+        wf_sec = vertical(8)
+        wf_head = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        wf_titles = vertical(1)
+        wf_titles.set_hexpand(True)
+        wf_titles.append(Gtk.Label(label="SMART WORKFLOWS", xalign=0, css_classes=["kicker"]))
+        wf_titles.append(Gtk.Label(label="Saved workflows", xalign=0, css_classes=["title-3"]))
+        wf_head.append(wf_titles)
+        manage_wf = button("Manage", lambda: window.navigate("Workflows"))
+        manage_wf.add_css_class("flat")
+        wf_head.append(manage_wf)
+        wf_sec.append(wf_head)
+        self.workflows_grid = Gtk.FlowBox(
+            max_children_per_line=5,
+            min_children_per_line=1,
+            homogeneous=True,
+            selection_mode=Gtk.SelectionMode.NONE,
+            column_spacing=12,
+            row_spacing=12,
+        )
+        wf_sec.append(self.workflows_grid)
+        self.body.append(wf_sec)
 
         self.bottom_split = Gtk.Box(spacing=14, homogeneous=True)
 
@@ -258,21 +274,21 @@ class Home(Page):
 
         self.body.append(self.bottom_split)
 
-        bp_mid = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 780sp"))
-        bp_mid.add_setter(self.hero, "orientation", Gtk.Orientation.VERTICAL)
-        bp_mid.add_setter(self.quick_grid, "max-children-per-line", 2)
-        window.add_breakpoint(bp_mid)
-
-        bp_bot = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 700sp"))
-        bp_bot.add_setter(self.bottom_split, "orientation", Gtk.Orientation.VERTICAL)
-        bp_bot.add_setter(self.bottom_split, "homogeneous", False)
-        window.add_breakpoint(bp_bot)
-
-        bp_narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 560sp"))
-        bp_narrow.add_setter(window.split, "collapsed", True)
-        bp_narrow.add_setter(self.quick_grid, "max-children-per-line", 1)
-        bp_narrow.add_setter(self.mascot, "visible", False)
-        window.add_breakpoint(bp_narrow)
+        for width, columns in ((780, 2), (700, 2), (560, 1)):
+            point = Adw.Breakpoint.new(Adw.BreakpointCondition.parse(f"max-width: {width}sp"))
+            point.add_setter(window.split, "collapsed", True)
+            point.add_setter(window.header_hints, "visible", False)
+            point.add_setter(self.hero, "orientation", Gtk.Orientation.VERTICAL)
+            point.add_setter(drop_card, "width-request", -1)
+            point.add_setter(self.quick_grid, "max-children-per-line", columns)
+            point.add_setter(self.workflows_grid, "max-children-per-line", columns)
+            if width <= 700:
+                point.add_setter(self.bottom_split, "orientation", Gtk.Orientation.VERTICAL)
+                point.add_setter(self.bottom_split, "homogeneous", False)
+            if width <= 560:
+                point.add_setter(window.offline_pill, "visible", False)
+                point.add_setter(self.mascot, "visible", False)
+            window.add_breakpoint(point)
 
     def _stat_cell(self, name, value, *, bordered):
         cell = vertical(2)
@@ -288,9 +304,40 @@ class Home(Page):
     def refresh_pinned(self):
         pass
 
+    def refresh_workflows(self):
+        from .core.workflows import list_workflows, symbolic_icon
+
+        try:
+            workflows = list_workflows()
+        except (OSError, ValueError):
+            workflows = ()
+        signature = tuple(
+            (wf.id, wf.name, wf.icon, wf.tone, len(wf.steps), wf.builtin)
+            for wf in workflows
+        )
+        if signature == self._workflows_signature:
+            return
+        self._workflows_signature = signature
+        while child := self.workflows_grid.get_first_child():
+            self.workflows_grid.remove(child)
+        for wf in workflows:
+            subtitle = f"{len(wf.steps)} step(s)" if wf.builtin else "Custom"
+            self.workflows_grid.append(action_chip(
+                wf.name,
+                symbolic_icon(wf.icon),
+                wf.tone,
+                lambda wf_id=wf.id: (
+                    self.window.navigate("Workflows"),
+                    self.window.pages["Workflows"].select_workflow(wf_id),
+                ),
+                subtitle=subtitle,
+            ))
+
     def enter(self):
+        self.refresh_workflows()
         if self._loaded_drives or self.window.drives:
-            self.set_drives(self.window.drives)
+            if not (self._loaded_drives and self._rendered_drives == self.window.drives):
+                self.set_drives(self.window.drives)
         else:
             clear(self.drive_strip)
             self.drive_strip.append(label("Checking storage…", "hint", "caption"))
@@ -303,6 +350,7 @@ class Home(Page):
 
     def set_drives(self, drives):
         self._loaded_drives = True
+        self._rendered_drives = tuple(drives)
         self.stat_drives[1].set_text(str(len(drives)))
         clear(self.drive_strip)
         if not drives:
@@ -329,10 +377,20 @@ class Home(Page):
 
             if drive.accessible and drive.total and drive.used is not None:
                 fraction = min(max(drive.used / drive.total, 0.0), 1.0)
-                bar = Gtk.ProgressBar(fraction=fraction, css_classes=["drive-pill-meter"])
+                bar = Gtk.ProgressBar(css_classes=["drive-pill-meter"])
                 if drive.warning in ("low", "critical"):
                     bar.add_css_class(drive.warning)
                 bar.update_property([Gtk.AccessibleProperty.LABEL], [f"{drive.name} storage usage"])
+                prev = self._drive_fractions.get(drive.id)
+                if prev is None:
+                    bar.set_fraction(0.0)
+                    animate_progress(bar, fraction)
+                elif abs(fraction - prev) >= 0.001:
+                    bar.set_fraction(prev)
+                    animate_progress(bar, fraction)
+                else:
+                    bar.set_fraction(fraction)
+                self._drive_fractions[drive.id] = fraction
                 content.append(bar)
 
             btn = Gtk.Button(child=content, css_classes=["drive-row-btn"],
@@ -421,8 +479,9 @@ class Storage(Page):
         super().__init__(window)
         self.folder = None
         self._loaded_drives = False
-        self.views = Gtk.Stack(vhomogeneous=False, transition_duration=140,
-                               transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self._drive_fractions: dict[str, float] = {}
+        self.views = Gtk.Stack(vhomogeneous=False, transition_duration=170,
+                               transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         switcher = Gtk.StackSwitcher(stack=self.views, halign=Gtk.Align.CENTER)
         switcher.add_css_class("storage-switcher")
         self.body.append(switcher)
@@ -498,13 +557,21 @@ class Storage(Page):
         self.drives_box.append(label("Internal storage", "heading"))
         if internal:
             for drive in internal:
-                self.drives_box.append(drive_card(drive, buttons=self._drive_buttons(drive)))
+                prev = self._drive_fractions.get(drive.id)
+                self.drives_box.append(drive_card(drive, buttons=self._drive_buttons(drive),
+                                                  previous_fraction=prev))
+                if drive.accessible and drive.total and drive.used is not None:
+                    self._drive_fractions[drive.id] = min(max(drive.used / drive.total, 0.0), 1.0)
         else:
             self.drives_box.append(label("No internal storage devices detected. Try refreshing.", "hint"))
         self.drives_box.append(label("External storage", "heading"))
         if external:
             for drive in external:
-                self.drives_box.append(drive_card(drive, buttons=self._drive_buttons(drive)))
+                prev = self._drive_fractions.get(drive.id)
+                self.drives_box.append(drive_card(drive, buttons=self._drive_buttons(drive),
+                                                  previous_fraction=prev))
+                if drive.accessible and drive.total and drive.used is not None:
+                    self._drive_fractions[drive.id] = min(max(drive.used / drive.total, 0.0), 1.0)
         else:
             self.drives_box.append(empty_external_card())
 

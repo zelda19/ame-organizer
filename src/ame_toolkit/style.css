@@ -13,6 +13,7 @@ window.theme-light {
   --wb-border-w: 1.5px;
   --wb-shadow: 3px 3px 0px #161614;
   --wb-shadow-sm: 2px 2px 0px #161614;
+  --wb-shadow-ink: #161614;
   --wb-amber: #6495ED;
   --wb-amber-hover: #5283DB;
   --wb-amber-ink: #161614;
@@ -47,8 +48,9 @@ window.theme-dark {
   --wb-border-soft: rgba(243, 241, 234, 0.16);
   --wb-border-hover: rgba(243, 241, 234, 0.58);
   --wb-border-w: 1px;
-  --wb-shadow: 3px 3px 0px #000000;
-  --wb-shadow-sm: 2px 2px 0px #000000;
+  --wb-shadow: 3px 3px 0px rgba(243, 241, 234, 0.24);
+  --wb-shadow-sm: 2px 2px 0px rgba(243, 241, 234, 0.24);
+  --wb-shadow-ink: rgba(243, 241, 234, 0.24);
   --wb-amber: #6495ED;
   --wb-amber-hover: #7CA6F2;
   --wb-amber-ink: #161614;
@@ -77,6 +79,10 @@ window.background {
   color: var(--wb-ink);
 }
 
+.wb-page {
+  background-color: var(--wb-ground);
+}
+
 headerbar.wb-header {
   background-color: var(--wb-sidebar);
   color: var(--wb-ink);
@@ -101,8 +107,12 @@ headerbar.wb-header {
   border-radius: 8px;
   border: 1px solid transparent;
   color: var(--wb-ink);
-  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-              color 140ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: background-color 110ms cubic-bezier(0.23, 1, 0.32, 1),
+              color 110ms cubic-bezier(0.23, 1, 0.32, 1),
+              transform 65ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.tools > row:active {
+  transform: scale(0.97);
 }
 .tools > row:not(:selected) label {
   color: var(--wb-ink);
@@ -248,15 +258,20 @@ headerbar.wb-header {
   padding: 9px 16px;
   font-weight: 800;
   box-shadow: var(--wb-shadow);
-  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-              transform 110ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: background-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+              box-shadow 120ms cubic-bezier(0.23, 1, 0.32, 1),
+              transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .wb-btn-amber:hover {
   background-color: var(--wb-amber-hover);
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0px var(--wb-shadow-ink);
 }
 .wb-btn-amber:active {
-  transform: translate(1px, 1px);
-  box-shadow: 1px 1px 0px #161614;
+  transform: translate(3px, 3px);
+  box-shadow: 0px 0px 0px var(--wb-shadow-ink);
+  transition: transform 65ms cubic-bezier(0.23, 1, 0.32, 1),
+              box-shadow 65ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .wb-btn-amber .kbd-cap {
   background-color: rgba(22, 22, 20, 0.14);
@@ -272,16 +287,22 @@ headerbar.wb-header {
   padding: 9px 16px;
   font-weight: 700;
   box-shadow: var(--wb-shadow-sm);
-  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-              border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-              transform 110ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: background-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+              border-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+              box-shadow 120ms cubic-bezier(0.23, 1, 0.32, 1),
+              transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .wb-btn-outline:hover {
   border-color: var(--wb-border-hover);
   background-color: color-mix(in srgb, var(--wb-card) 92%, var(--wb-ink));
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0px var(--wb-border);
 }
 .wb-btn-outline:active {
-  transform: translate(1px, 1px);
+  transform: translate(2px, 2px);
+  box-shadow: 0px 0px 0px var(--wb-border);
+  transition: transform 65ms cubic-bezier(0.23, 1, 0.32, 1),
+              box-shadow 65ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 /* Universal Drop Card (Cornflower Blue top + White 3-cell stat footer) */
@@ -292,11 +313,16 @@ headerbar.wb-header {
   border-radius: 14px;
   box-shadow: var(--wb-shadow);
   transition: border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-              background-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
+              background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+              transform 140ms cubic-bezier(0.23, 1, 0.32, 1),
+              box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .drop-card.drop-hover {
   background-color: #82AAF5;
+  border-color: #161614;
   border-style: dashed;
+  transform: scale(1.01);
+  box-shadow: 4px 4px 0px var(--wb-shadow-ink);
 }
 .drop-card-top {
   padding: 16px 18px 14px;
@@ -345,9 +371,21 @@ headerbar.wb-header {
   border-radius: 8px;
   padding: 7px 14px;
   font-weight: 800;
+  box-shadow: 2px 2px 0px #161614;
+  transition: background-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+              box-shadow 120ms cubic-bezier(0.23, 1, 0.32, 1),
+              transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .drop-choose-btn:hover {
   background-color: #2B2A26;
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0px #161614;
+}
+.drop-choose-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 0px 0px 0px #161614;
+  transition: transform 65ms cubic-bezier(0.23, 1, 0.32, 1),
+              box-shadow 65ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .drop-hint-inline {
   font-size: 12px;
@@ -394,17 +432,22 @@ headerbar.wb-header {
   border-radius: 10px;
   min-height: 56px;
   padding: 12px 16px;
-  box-shadow: none;
-  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-              border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-              transform 110ms cubic-bezier(0.23, 1, 0.32, 1);
+  box-shadow: var(--wb-shadow-sm);
+  transition: background-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+              border-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+              transform 65ms cubic-bezier(0.23, 1, 0.32, 1),
+              box-shadow 65ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .action-chip:hover {
   border-color: var(--wb-border-hover);
   background-color: color-mix(in srgb, var(--wb-card) 93%, var(--wb-ink));
 }
+.action-chip:hover .action-chip-arrow {
+  transform: translate(2px, -2px);
+}
 .action-chip:active {
-  transform: translateY(1px);
+  transform: translate(2px, 2px);
+  box-shadow: 0px 0px 0px var(--wb-border);
 }
 .action-chip-title {
   font-weight: 700;
@@ -414,6 +457,8 @@ headerbar.wb-header {
   font-family: monospace;
   font-size: 14px;
   color: var(--wb-muted);
+  transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1),
+              color 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 /* Distinct Category Icon Badges */
@@ -561,6 +606,25 @@ progressbar.critical progress { background-color: #F87171; }
   background-color: color-mix(in srgb, var(--wb-amber) 38%, var(--wb-card));
 }
 
+.selection-review {
+  background-color: var(--wb-ground);
+  color: var(--wb-ink);
+}
+
+list.selection-actions > row > box.header {
+  min-height: 38px;
+  padding: 3px 12px;
+}
+
+.selection-files .queue-row-btn {
+  min-width: 24px;
+  padding: 3px 2px;
+}
+
+.selection-count {
+  color: var(--wb-muted);
+}
+
 /* Wrapping Sub-Tool Tabs */
 .tab-switcher {
   margin-bottom: 4px;
@@ -573,13 +637,17 @@ progressbar.critical progress { background-color: #F87171; }
   padding: 5px 12px;
   font-weight: 600;
   font-size: 13px;
-  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-              border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-              color 140ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: background-color 110ms cubic-bezier(0.23, 1, 0.32, 1),
+              border-color 110ms cubic-bezier(0.23, 1, 0.32, 1),
+              color 110ms cubic-bezier(0.23, 1, 0.32, 1),
+              transform 65ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .tab-pill:hover {
   border-color: var(--wb-border-hover);
   background-color: color-mix(in srgb, var(--wb-card) 90%, var(--wb-ink));
+}
+.tab-pill:active {
+  transform: scale(0.97);
 }
 .tab-pill:checked {
   background-color: var(--wb-amber);
@@ -646,16 +714,39 @@ list.boxed-list > row:hover {
 
 @media (prefers-reduced-motion: reduce) {
   button.suggested-action:active,
+  .wb-btn-amber:hover,
   .wb-btn-amber:active,
+  .wb-btn-outline:hover,
   .wb-btn-outline:active,
-  .action-chip:active { transform: none; }
+  .drop-choose-btn:hover,
+  .drop-choose-btn:active,
+  .drop-card.drop-hover,
+  .action-chip:hover,
+  .action-chip:active,
+  .action-chip:hover .action-chip-arrow,
+  .tab-pill:active,
+  .tools > row:active { transform: none; }
+  .wb-btn-amber:hover,
+  .wb-btn-amber:active { box-shadow: var(--wb-shadow); }
+  .wb-btn-outline:hover,
+  .wb-btn-outline:active,
+  .action-chip:hover,
+  .action-chip:active { box-shadow: var(--wb-shadow-sm); }
+  .drop-choose-btn:hover,
+  .drop-choose-btn:active { box-shadow: 2px 2px 0px #161614; }
+  .drop-card.drop-hover { box-shadow: var(--wb-shadow); }
   button.suggested-action,
   .wb-btn-amber,
   .wb-btn-outline,
+  .drop-choose-btn,
+  .drop-card,
   .action-chip,
+  .action-chip-arrow,
   .tab-pill,
   .drive-row-btn,
-  .tools > row { transition: none; }
+  .tools > row {
+    transition-property: background-color, border-color, color, opacity;
+  }
 }
 
 @media (prefers-contrast: more) {
@@ -663,4 +754,15 @@ list.boxed-list > row:hover {
   .tools > row:selected,
   .tab-pill:checked,
   .action-chip:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+}
+
+.frame-preview {
+  background-color: #141413;
+  color: #F3F1EA;
+  border: var(--wb-border-w) solid var(--wb-border);
+  border-radius: 10px;
+}
+
+.frames-layout > box {
+  padding-bottom: 4px;
 }

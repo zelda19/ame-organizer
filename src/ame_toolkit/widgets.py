@@ -15,6 +15,106 @@ def copy_text(window, text: str, message: str = "Copied to clipboard."):
     window.toast(message)
 
 
+def animations_enabled() -> bool:
+    settings = Gtk.Settings.get_default()
+    if settings is None:
+        return False
+    return bool(settings.get_property("gtk-enable-animations"))
+
+
+def animate_reveal(widget: Gtk.Widget) -> Gtk.Revealer:
+    revealer = Gtk.Revealer(
+        transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+        transition_duration=180 if animations_enabled() else 0,
+        child=widget,
+    )
+    if not animations_enabled():
+        widget.set_opacity(1.0)
+        revealer.set_reveal_child(True)
+        return revealer
+
+    widget.set_opacity(0.0)
+    revealer.set_reveal_child(False)
+    target = Adw.CallbackAnimationTarget.new(lambda value: widget.set_opacity(max(0.0, min(1.0, value))))
+    spring = Adw.SpringAnimation.new(
+        widget, 0.0, 1.0, Adw.SpringParams.new(1.0, 1.0, 420.0), target,
+    )
+    revealer._reveal_spring = spring
+
+    def finish(*_):
+        widget.set_opacity(1.0)
+        if getattr(revealer, "_reveal_spring", None) is spring:
+            revealer._reveal_spring = None
+
+    def cleanup(*_):
+        if getattr(revealer, "_reveal_spring", None) is spring:
+            revealer._reveal_spring = None
+            spring.pause()
+
+    spring.connect("done", finish)
+    revealer.connect("unmap", cleanup)
+    revealer.connect("destroy", cleanup)
+
+    def start():
+        if revealer.get_parent() is None:
+            if getattr(revealer, "_reveal_spring", None) is spring:
+                revealer._reveal_spring = None
+            return False
+        revealer.set_reveal_child(True)
+        spring.play()
+        return False
+
+    GLib.idle_add(start)
+    return revealer
+
+
+def animate_progress(bar: Gtk.ProgressBar, target_fraction: float) -> Adw.SpringAnimation | None:
+    target_val = min(max(float(target_fraction), 0.0), 1.0)
+    previous = getattr(bar, "_progress_spring", None)
+    initial_velocity = 0.0
+    if previous is not None:
+        initial_velocity = previous.get_velocity()
+        bar._progress_spring = None
+        previous.pause()
+
+    if not animations_enabled():
+        bar.set_fraction(target_val)
+        return None
+
+    start_val = bar.get_fraction()
+    if abs(target_val - start_val) < 0.001 and abs(initial_velocity) < 0.001:
+        bar.set_fraction(target_val)
+        return None
+
+    target = Adw.CallbackAnimationTarget.new(
+        lambda value: bar.set_fraction(min(max(value, 0.0), 1.0))
+    )
+    spring = Adw.SpringAnimation.new(
+        bar, start_val, target_val, Adw.SpringParams.new(1.0, 1.0, 420.0), target,
+    )
+    spring.set_initial_velocity(initial_velocity)
+    bar._progress_spring = spring
+
+    def finish(*_):
+        if getattr(bar, "_progress_spring", None) is spring:
+            bar._progress_spring = None
+            bar.set_fraction(target_val)
+
+    spring.connect("done", finish)
+    if not getattr(bar, "_progress_cleanup_connected", False):
+        bar._progress_cleanup_connected = True
+        bar.connect("unmap", lambda w: (
+            (s := getattr(w, "_progress_spring", None)) is not None
+            and (setattr(w, "_progress_spring", None) or s.pause())
+        ))
+        bar.connect("destroy", lambda w: (
+            (s := getattr(w, "_progress_spring", None)) is not None
+            and (setattr(w, "_progress_spring", None) or s.pause())
+        ))
+    spring.play()
+    return spring
+
+
 def open_path(window, path: Path):
     launcher = Gtk.FileLauncher(file=Gio.File.new_for_path(str(path)))
 
@@ -99,6 +199,11 @@ def result_card(
     return card
 
 
+def file_inputs(files):
+    return tuple(Path(path) if (path := file.get_path()) is not None else file.get_uri()
+                 for file in files)
+
+
 def attach_file_drop(widget, on_paths, *, highlight=False):
     drop_target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
     if highlight:
@@ -109,7 +214,7 @@ def attach_file_drop(widget, on_paths, *, highlight=False):
         if highlight:
             widget.remove_css_class("drop-hover")
         if isinstance(value, Gdk.FileList):
-            paths = tuple(Path(p) for f in value.get_files() if (p := f.get_path()))
+            paths = file_inputs(value.get_files())
             if paths:
                 return bool(on_paths(paths))
         return False
@@ -119,37 +224,66 @@ def attach_file_drop(widget, on_paths, *, highlight=False):
     return drop_target
 
 
-def file_queue_list(paths: tuple[Path, ...], *, on_move, on_remove, on_add_more=None, add_label="Add more…"):
+def file_queue_list(paths, *, on_move, on_remove, on_add_more=None, add_label="Add more…",
+                    describe=None, page=0, on_page=None):
     box = vertical(6)
     if not paths:
         return box
-    rows = []
     total = len(paths)
-    for idx, path in enumerate(paths):
-        item = Adw.ActionRow(title=path.name, subtitle=str(path.parent), use_markup=False)
-        item.add_prefix(Gtk.Image(gicon=file_icon(path), pixel_size=18, css_classes=["accent"]))
-        controls = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+    page_size = 20
+    last_page = (total - 1) // page_size
+    rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+    box.append(rows)
+    pages = Gtk.Box(spacing=6)
+    page_label = Gtk.Label()
+    box.append(pages)
 
-        up_btn = Gtk.Button(label="↑", tooltip_text="Move up", css_classes=["flat", "queue-row-btn"])
-        up_btn.update_property([Gtk.AccessibleProperty.LABEL], [f"Move {path.name} up"])
-        up_btn.set_sensitive(idx > 0)
-        up_btn.connect("clicked", lambda _, i=idx: on_move(i, -1))
+    def render(number):
+        nonlocal page
+        page = max(0, min(number, last_page))
+        clear(rows)
+        start = page * page_size
+        end = min(total, start + page_size)
+        for idx in range(start, end):
+            path = paths[idx]
+            name, detail, icon = describe(path) if describe else (path.name, str(path.parent), file_icon(path))
+            item = Adw.ActionRow(title=name, subtitle=detail, use_markup=False, title_lines=1, subtitle_lines=2)
+            item.set_tooltip_text(f"{name}\n{detail}")
+            item.add_prefix(Gtk.Image(gicon=icon, pixel_size=18, css_classes=["accent"]))
+            controls = Gtk.Box(spacing=2, valign=Gtk.Align.CENTER)
 
-        down_btn = Gtk.Button(label="↓", tooltip_text="Move down", css_classes=["flat", "queue-row-btn"])
-        down_btn.update_property([Gtk.AccessibleProperty.LABEL], [f"Move {path.name} down"])
-        down_btn.set_sensitive(idx < total - 1)
-        down_btn.connect("clicked", lambda _, i=idx: on_move(i, 1))
+            if on_move is not None:
+                for direction, symbol, delta in (("up", "↑", -1), ("down", "↓", 1)):
+                    move = Gtk.Button(label=symbol, tooltip_text=f"Move {direction}",
+                                      css_classes=["flat", "queue-row-btn"])
+                    move.update_property([Gtk.AccessibleProperty.LABEL], [f"Move {name} {direction}"])
+                    move.set_sensitive(0 <= idx + delta < total)
+                    move.connect("clicked", lambda _, i=idx, d=delta: on_move(i, d))
+                    controls.append(move)
 
-        rm_btn = Gtk.Button(label="×", tooltip_text="Remove", css_classes=["flat", "queue-row-btn"])
-        rm_btn.update_property([Gtk.AccessibleProperty.LABEL], [f"Remove {path.name}"])
-        rm_btn.connect("clicked", lambda _, i=idx: on_remove(i))
+            remove = Gtk.Button(label="×", tooltip_text="Remove", css_classes=["flat", "queue-row-btn"])
+            remove.update_property([Gtk.AccessibleProperty.LABEL], [f"Remove {name}"])
+            remove.connect("clicked", lambda _, i=idx: on_remove(i))
+            controls.append(remove)
+            item.add_suffix(controls)
+            rows.append(item)
 
-        controls.append(up_btn)
-        controls.append(down_btn)
-        controls.append(rm_btn)
-        item.add_suffix(controls)
-        rows.append(item)
-    box.append(group(*rows))
+        previous.set_sensitive(page > 0)
+        following.set_sensitive(page < last_page)
+        page_label.set_text(f"{start + 1}–{end} of {total}")
+
+    def change_page(delta):
+        render(page + delta)
+        if on_page:
+            on_page(page)
+
+    previous = button("Previous", lambda: change_page(-1))
+    following = button("Next", lambda: change_page(1))
+    pages.append(previous)
+    pages.append(page_label)
+    pages.append(following)
+    pages.set_visible(last_page > 0)
+    render(page)
     if on_add_more is not None:
         add_btn = button(add_label, on_add_more)
         add_btn.add_css_class("queue-row-btn")
@@ -340,7 +474,8 @@ def drive_status(drive):
     return None, None
 
 
-def drive_card(drive, *, compact=False, buttons=()):
+def drive_card(drive, *, compact=False, buttons=(), previous_fraction: float | None = None,
+               animate_initial: bool = True):
     from .core.inspect import format_size
 
     box = inset(Gtk.Box(spacing=14), 14 if compact else 18)
@@ -371,10 +506,21 @@ def drive_card(drive, *, compact=False, buttons=()):
         fraction = min(max(drive.used / drive.total, 0.0), 1.0)
         summary = f"{format_size(drive.available)} free of {format_size(drive.total)}"
         header.append(label(summary, "caption", "capacity"))
-        bar = Gtk.ProgressBar(fraction=fraction, css_classes=["drive-meter"])
+        bar = Gtk.ProgressBar(css_classes=["drive-meter"])
         if drive.warning in ("low", "critical"):
             bar.add_css_class(drive.warning)
         bar.update_property([Gtk.AccessibleProperty.LABEL], [f"{drive.name} storage usage"])
+        if previous_fraction is None:
+            if animate_initial:
+                bar.set_fraction(0.0)
+                animate_progress(bar, fraction)
+            else:
+                bar.set_fraction(fraction)
+        elif abs(fraction - previous_fraction) >= 0.001:
+            bar.set_fraction(previous_fraction)
+            animate_progress(bar, fraction)
+        else:
+            bar.set_fraction(fraction)
         content.append(bar)
         footer = Gtk.Box(spacing=8)
         detail = details if compact else label(f"{format_size(drive.used)} used", "hint", "caption")
@@ -517,6 +663,7 @@ def empty_external_card(compact=False):
 class Page(Gtk.ScrolledWindow):
     def __init__(self, window):
         super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.add_css_class("wb-page")
         self.window = window
         self.body = inset(vertical(20), 20)
         self.body.set_margin_start(24)

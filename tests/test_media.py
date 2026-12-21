@@ -405,3 +405,126 @@ class ImageToolsTests(TemporaryHome):
         pdftools.pdf_to_word(out_pdf, out_docx)
         self.assertTrue(out_docx.is_file())
         self.assertTrue(out_docx.read_bytes().startswith(b"PK"))
+
+    @unittest.skipUnless(Image is not None, "Pillow not installed")
+    def test_compress_image_to_target_reached_and_unreachable(self):
+        import random
+
+        rng = random.Random(42)
+        src = self.home / "noisy.jpg"
+        out_dir = self.home / "target_out"
+        out_dir.mkdir()
+        img = Image.new("RGB", (600, 400))
+        img.putdata([(rng.randint(0, 255), rng.randint(0, 255), rng.randint(0, 255)) for _ in range(600 * 400)])
+        exif = img.getexif()
+        exif[0x010E] = "Keep secret"
+        img.save(src, format="JPEG", quality=95, exif=exif)
+        orig_bytes = src.read_bytes()
+
+        out, before, after, reached = imagetools.compress_image_to_target(
+            src, out_dir, 40 * 1024, fmt="JPEG", strip_exif_data=True,
+        )
+        self.assertTrue(reached)
+        self.assertLessEqual(after, 40 * 1024)
+        self.assertEqual(before, len(orig_bytes))
+        self.assertEqual(after, out.stat().st_size)
+        self.assertEqual(src.read_bytes(), orig_bytes)
+        with Image.open(out) as cleaned:
+            self.assertNotIn(0x010E, cleaned.getexif())
+
+        tiny_out, tiny_before, tiny_after, tiny_reached = imagetools.compress_image_to_target(
+            src, out_dir, 50, fmt="JPEG", strip_exif_data=True,
+        )
+        self.assertFalse(tiny_reached)
+        self.assertGreater(tiny_after, 50)
+        self.assertTrue(tiny_out.is_file())
+        self.assertEqual(tiny_before, len(orig_bytes))
+        self.assertNotEqual(tiny_out, out)
+
+    def test_parse_target_bytes(self):
+        self.assertEqual(pdftools.parse_target_bytes(500, "KB"), 500 * 1024)
+        self.assertEqual(pdftools.parse_target_bytes(2, "MB"), 2 * 1024 * 1024)
+        with self.assertRaisesRegex(ValueError, "greater than zero"):
+            pdftools.parse_target_bytes(0, "KB")
+        with self.assertRaisesRegex(ValueError, "Unsupported size unit"):
+            pdftools.parse_target_bytes(2, "GB")
+
+    @unittest.skipUnless(shutil.which("gs"), "ghostscript not installed")
+    def test_compress_pdf_to_target_reached_and_unreachable(self):
+        src = _make_text_pdf(self.home / "target_src.pdf", "Target compression test content")
+        orig_bytes = src.read_bytes()
+        out = self.home / "target_ok.pdf"
+        saved, before, after, reached = pdftools.compress_pdf_to_target(src, out, 500 * 1024)
+        self.assertEqual(saved, out)
+        self.assertTrue(reached)
+        self.assertLessEqual(after, 500 * 1024)
+        self.assertEqual(before, len(orig_bytes))
+        self.assertEqual(src.read_bytes(), orig_bytes)
+
+        tiny_out = self.home / "target_tiny.pdf"
+        saved_tiny, _, after_tiny, reached_tiny = pdftools.compress_pdf_to_target(src, tiny_out, 10)
+        self.assertEqual(saved_tiny, tiny_out)
+        self.assertFalse(reached_tiny)
+        self.assertGreater(after_tiny, 10)
+        self.assertTrue(tiny_out.is_file())
+
+    @unittest.skipUnless(shutil.which("gs") and Image is not None, "ghostscript and Pillow required")
+    def test_compress_image_backed_pdf_reaches_200kb_target(self):
+        import random
+
+        rng = random.Random(7)
+        photo = self.home / "scan.jpg"
+        img = Image.new("RGB", (900, 1200))
+        # Blocky texture compresses well with JPEG/downsampling while starting ~250-350 KB at Q95.
+        pixels = []
+        for y in range(1200):
+            row_val = (y * 3) % 256
+            for x in range(900):
+                pixels.append((
+                    (row_val + (x // 4) * 7 + rng.randint(0, 18)) % 256,
+                    (row_val + (y // 4) * 5 + rng.randint(0, 18)) % 256,
+                    ((x + y) // 3 + rng.randint(0, 18)) % 256,
+                ))
+        img.putdata(pixels)
+        img.save(photo, format="JPEG", quality=95)
+        src_pdf = self.home / "scanned.pdf"
+        pdftools.images_to_pdf([photo], src_pdf)
+        src_size = src_pdf.stat().st_size
+        self.assertGreater(src_size, 200 * 1024)
+
+        out = self.home / "scanned-200k.pdf"
+        saved, before, after, reached = pdftools.compress_pdf_to_target(src_pdf, out, 200 * 1024)
+        self.assertEqual(saved, out)
+        self.assertEqual(before, src_size)
+        self.assertTrue(reached, f"Expected <= 200 KB from {src_size} bytes, got {after} bytes")
+        self.assertLessEqual(after, 200 * 1024)
+
+    def test_run_batch_collects_failures_and_cancellation(self):
+        from ame_toolkit.core.jobs import Cancelled, Job, run_batch
+
+        items = [Path("ok1"), Path("bad"), Path("ok2")]
+
+        def worker(path: Path, _job: Job):
+            if path.name == "bad":
+                raise ValueError("corrupt input")
+            return path.with_suffix(".out")
+
+        result = run_batch(items, worker)
+        self.assertFalse(result.cancelled)
+        self.assertEqual(len(result.succeeded), 2)
+        self.assertEqual(len(result.failed), 1)
+        self.assertEqual(result.failed[0].source, Path("bad"))
+        self.assertEqual(result.failed[0].error, "corrupt input")
+
+        job = Job()
+
+        def cancel_second(path: Path, _job: Job):
+            if path.name == "bad":
+                job.cancelled.set()
+                raise Cancelled("Cancelled.")
+            return path
+
+        cancelled_result = run_batch(items, cancel_second, job=job)
+        self.assertTrue(cancelled_result.cancelled)
+        self.assertEqual(len(cancelled_result.succeeded), 1)
+        self.assertEqual(len(cancelled_result.failed), 0)

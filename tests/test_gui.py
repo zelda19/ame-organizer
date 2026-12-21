@@ -449,7 +449,7 @@ class WindowTests(TemporaryHome):
         self.window.navigate("Home")
         self.wait(lambda: self.window.job is None)
         self.assertNotIn("All Tools", self.window.pages)
-        self.assertEqual(set(self.window.rows.keys()), {"Home", "Recent Files", "Activity", "Settings"})
+        self.assertEqual(set(self.window.rows.keys()), {"Home", "Workflows", "Recent Files", "Activity", "Settings"})
         self.assertEqual(set(self.window.tool_group_rows.keys()),
                          {"Organizer", "Archives", "Documents", "Images", "Media",
                           "Dev Tools", "File Inspector", "Quick Notes", "Services"})
@@ -507,11 +507,10 @@ class WindowTests(TemporaryHome):
         provider.load_from_path(str(Path(ame_toolkit.__file__).with_name("style.css")))
         self.assertEqual(errors, [])
 
-        self.assertEqual(self.window.stack.get_transition_type(), Gtk.StackTransitionType.CROSSFADE)
-        self.assertEqual(self.window.stack.get_transition_duration(), 140)
+        self.assertEqual(self.window.stack.get_transition_type(), Gtk.StackTransitionType.NONE)
         storage_views = self.window.pages["Storage"].views
-        self.assertEqual(storage_views.get_transition_type(), Gtk.StackTransitionType.CROSSFADE)
-        self.assertEqual(storage_views.get_transition_duration(), 140)
+        self.assertEqual(storage_views.get_transition_type(), Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self.assertEqual(storage_views.get_transition_duration(), 170)
 
         self.window.activate_action("win.page5", None)
         self.assertEqual(self.window.stack.get_visible_child_name(), "Backup")
@@ -537,7 +536,7 @@ class WindowTests(TemporaryHome):
             "Archives": ["Inspect & Extract", "Create"],
             "Documents": ["Merge", "Compress", "Images → PDF", "Extract text",
                           "Office", "Split & Rotate", "PDF → Images", "Protect"],
-            "Images": ["Convert", "Resize", "Strip EXIF"],
+            "Images": ["Extract Frames", "Convert Images", "Target Size", "Strip Metadata"],
             "Media": ["Extract Audio", "Trim & Compress", "Video → GIF"],
             "Dev Tools": ["Hash", "Format", "Encode", "Diff", "Generate", "CSV", "Regex", "Text"],
             "File Inspector": ["Magic Bytes", "Verify SHA256SUMS"],
@@ -820,3 +819,733 @@ class WindowTests(TemporaryHome):
         self.assertEqual(first.get_name(), "sub:docs:merge")
         dialog2.force_close()
         self.wait(lambda: self.window.get_visible_dialog() is None)
+
+    def test_drop_review_orders_five_pdfs_removes_items_and_retains_selection(self):
+        from gi.repository import Gtk
+        from ame_toolkit.core.pdftools import extract_text
+        from ame_toolkit.selection_ui import SelectionDialog
+        from tests.test_media import _make_text_pdf
+
+        docs = self.window.pages["Documents"]
+        self.window.navigate_tab("Documents", "compress")
+        paths = tuple(self.home / f"Résumé {i}.pdf" for i in range(5))
+        for index, path in enumerate(paths):
+            _make_text_pdf(path, f"Page {index}")
+        originals = [path.read_bytes() for path in paths]
+        extra = self.home / "missing.pdf"
+        with patch("ame_toolkit.selection_ui.which", return_value="/usr/bin/pdfunite"):
+            self.assertTrue(docs._handle_drop((*paths, extra, paths[0])))
+            self.wait(lambda: isinstance(self.window.get_visible_dialog(), SelectionDialog))
+            review = self.window.get_visible_dialog()
+            self.wait(lambda: not review._checking)
+        self.assertIsNone(docs._compress_source)
+        self.assertIn("6 selected", review.summary.get_text())
+        self.assertIn("duplicate", review.notice.get_text())
+        row = review.queue.get_last_child().get_first_child().get_row_at_index(5)
+        self.assertIn("Path not found", row.get_subtitle())
+        next(btn for btn in self.widgets(row, Gtk.Button) if btn.get_tooltip_text() == "Remove").emit("clicked")
+        row = review.queue.get_last_child().get_first_child().get_row_at_index(1)
+        next(btn for btn in self.widgets(row, Gtk.Button) if btn.get_tooltip_text() == "Move up").emit("clicked")
+        self.activate_row(review, "Merge PDFs")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        expected = paths[1], paths[0], *paths[2:]
+        self.assertEqual(docs._merge_sources, expected)
+        self.assertEqual(docs.views.get_visible_child_name(), "merge")
+        if shutil.which("pdfunite") and shutil.which("pdftotext"):
+            merged = self.home / "Merged.pdf"
+            with patch("ame_toolkit.media_ui._save_file",
+                       side_effect=lambda *args, **kwargs: args[5](merged)):
+                docs._run_merge()
+            self.wait(lambda: self.window.job is None)
+            self.assertEqual(extract_text(merged).split(), "Page 1 Page 0 Page 2 Page 3 Page 4".split())
+            self.assertEqual([path.read_bytes() for path in paths], originals)
+        self.window.selection_btn.emit("clicked")
+        self.wait(lambda: self.window.get_visible_dialog() is review)
+        self.assertEqual(tuple(item.source for item in review._items), expected)
+        self.click(review, "Clear selection")
+        self.assertFalse(review.has_selection)
+
+    def test_mixed_drop_shows_subset_counts_and_fits_both_themes(self):
+        from gi.repository import Adw, Gtk
+        from ame_toolkit.selection_ui import SelectionDialog
+
+        self.window.unmaximize()
+        self.window.set_default_size(320, 420)
+        self.wait(lambda: self.window.get_width() <= 320)
+        photo = self.home / ("A very long photo title with spaces " * 3 + "猫.png")
+        photo.write_bytes(b"photo")
+        other = self.home / "data.bin"
+        other.write_bytes(b"123")
+        folders = self.home / "one folder", self.home / "two folders"
+        for folder in folders:
+            folder.mkdir()
+        mix = (photo, folders[0], other, folders[1])
+        with patch("ame_toolkit.selection_ui.check_image_tools", return_value=True):
+            self.window.route_dropped_paths(mix)
+            self.wait(lambda: isinstance(self.window.get_visible_dialog(), SelectionDialog))
+            review = self.window.get_visible_dialog()
+            self.wait(lambda: not review._checking)
+        self.assertIn("2 files, 2 folders · 8 B", review.summary.get_text())
+        self.assertIn("excludes folder contents", review.notice.get_text())
+        subset = next(row for row in self.widgets(review.actions, Adw.ActionRow)
+                      if row.get_title() == "Resize images")
+        self.assertEqual(subset.get_tooltip_text(), "1 image of 4 selected")
+        for theme in ("light", "dark"):
+            if not self.window.has_css_class(f"theme-{theme}"):
+                self.window.toggle_theme()
+            self.wait(lambda: self.window.has_css_class(f"theme-{theme}"))
+            self.assertTrue(review.get_mapped())
+            scroll = next(self.widgets(review, Gtk.ScrolledWindow))
+            self.assertLessEqual(scroll.get_hadjustment().get_upper(),
+                                 scroll.get_hadjustment().get_page_size() + 1)
+        self.activate_row(review, "Create archive")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.assertEqual(self.window.pages["Archives"]._create_sources, mix)
+
+    def test_drop_photos_resizes_the_whole_batch(self):
+        from ame_toolkit.core.imagetools import check_image_tools
+        if not check_image_tools():
+            self.skipTest("Pillow is required for image processing")
+        from PIL import Image
+        from ame_toolkit.selection_ui import SelectionDialog
+
+        photos = self.home / "写真 one.png", self.home / "photo two.png"
+        for photo in photos:
+            Image.new("RGB", (64, 32), "cyan").save(photo)
+        output = self.home / "Copies"
+        self.window.route_dropped_paths(photos)
+        self.wait(lambda: isinstance(self.window.get_visible_dialog(), SelectionDialog))
+        review = self.window.get_visible_dialog()
+        self.wait(lambda: not review._checking)
+        self.activate_row(review, "Resize images")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        images = self.window.pages["Images"]
+        self.assertEqual(images._sources, photos)
+        images._set_output_dir(output)
+        images._max_size.set_value(16)
+        images._run_convert()
+        self.wait(lambda: self.window.job is None)
+        scaled = sorted(output.glob("*.png"))
+        self.assertEqual(len(scaled), 2)
+        for path in scaled:
+            with Image.open(path) as image:
+                self.assertEqual(image.size, (16, 8))
+        for path in photos:
+            with Image.open(path) as image:
+                self.assertEqual(image.size, (64, 32))
+
+    def test_large_selection_can_reach_and_edit_later_entries(self):
+        from gi.repository import Gtk
+        from ame_toolkit.selection_ui import SelectionDialog
+
+        paths = tuple(self.home / f"file{i}.txt" for i in range(24))
+        for path in paths:
+            path.touch()
+        self.window.route_dropped_paths(paths)
+        self.wait(lambda: isinstance(self.window.get_visible_dialog(), SelectionDialog))
+        review = self.window.get_visible_dialog()
+        self.wait(lambda: not review._checking)
+        self.click(review.queue, "Next")
+        row = review.queue.get_last_child().get_first_child().get_row_at_index(3)
+        self.assertEqual(row.get_title(), "file23.txt")
+        next(btn for btn in self.widgets(row, Gtk.Button) if btn.get_tooltip_text() == "Remove").emit("clicked")
+        self.assertEqual(tuple(item.source for item in review._items), paths[:-1])
+
+    def test_open_with_and_ctrl_v_append_all_local_files_to_review(self):
+        from gi.repository import Gdk, Gio, GLib
+        from ame_toolkit.selection_ui import SelectionDialog
+
+        paths = tuple(self.home / name for name in ("Résumé 1.pdf", "a file.pdf", "猫.png", "path with spaces.txt"))
+        for path in paths:
+            path.touch()
+        self.app.open([Gio.File.new_for_path(str(path)) for path in paths[:2]], "")
+        self.wait(lambda: isinstance(self.window.get_visible_dialog(), SelectionDialog))
+        review = self.window.get_visible_dialog()
+        self.wait(lambda: not review._checking)
+        self.assertEqual(tuple(item.source for item in review._items), paths[:2])
+
+        clipboard = Gdk.Display.get_default().get_clipboard()
+        self.addCleanup(clipboard.set_content, None)
+        for mime, path in zip(("text/uri-list", "x-special/gnome-copied-files"), paths[2:]):
+            prefix = "copy\n" if mime == "x-special/gnome-copied-files" else ""
+            data = GLib.Bytes.new(f"{prefix}{path.as_uri()}\n".encode())
+            clipboard.set_content(Gdk.ContentProvider.new_for_bytes(mime, data))
+            self.assertTrue(self.window._on_window_key(None, Gdk.KEY_v, 0, Gdk.ModifierType.CONTROL_MASK))
+            self.wait(lambda: any(item.source == path for item in review._items))
+        self.assertEqual(tuple(item.source for item in review._items), paths)
+
+    def test_ctrl_o_requests_multiple_files_and_add_more_can_choose_folders(self):
+        from gi.repository import Gio, Gtk
+        from ame_toolkit.selection_ui import SelectionDialog
+
+        paths = self.home / "A file.pdf", self.home / "B file.pdf"
+        for path in paths:
+            path.touch()
+        folder = self.home / "A folder"
+        folder.mkdir()
+
+        def picker_result(*selected):
+            model = Gio.ListStore.new(Gio.File)
+            for path in selected:
+                model.append(Gio.File.new_for_path(str(path)))
+            return model
+
+        with patch.object(Gtk, "FileDialog") as factory:
+            picker = factory.return_value
+            picker.open_multiple.side_effect = lambda parent, cancel, done: done(picker, None)
+            picker.open_multiple_finish.return_value = picker_result(*paths)
+            self.window.activate_action("win.open_file", None)
+            picker.open_multiple.assert_called_once()
+            self.wait(lambda: isinstance(self.window.get_visible_dialog(), SelectionDialog))
+            review = self.window.get_visible_dialog()
+            self.wait(lambda: not review._checking)
+            picker.select_multiple_folders.side_effect = lambda parent, cancel, done: done(picker, None)
+            picker.select_multiple_folders_finish.return_value = picker_result(folder)
+            review.pick_folders()
+            picker.select_multiple_folders.assert_called_once()
+            self.wait(lambda: not review._checking)
+
+        self.assertEqual(tuple(item.source for item in review._items), (*paths, folder))
+
+    def test_home_drop_target_receives_the_complete_gtk_file_list(self):
+        from gi.repository import Gdk, Gio, Gtk
+        from ame_toolkit.selection_ui import SelectionDialog
+
+        files = self.home / "one folder", self.home / "two folders"
+        for folder in files:
+            folder.mkdir()
+        card = next(widget for widget in self.widgets(self.window.pages["Home"].hero, Gtk.Box)
+                    if widget.has_css_class("drop-card"))
+        target = next(controller for controller in card.observe_controllers()
+                      if isinstance(controller, Gtk.DropTarget))
+        payload = Gdk.FileList.new_from_list([Gio.File.new_for_path(str(path)) for path in files])
+        self.assertTrue(target.emit("drop", payload, 0., 0.))
+        self.wait(lambda: isinstance(self.window.get_visible_dialog(), SelectionDialog))
+        review = self.window.get_visible_dialog()
+        self.wait(lambda: not review._checking)
+        self.assertEqual(tuple(item.source for item in review._items), files)
+
+    def test_extract_frames_route_preview_navigation_export_and_layout(self):
+        from gi.repository import Gdk, Gtk
+        from ame_toolkit.core.frames import preview_frame
+        from ame_toolkit.core.jobs import Job
+        from tests.test_frames import HAVE_VIDEO_TOOLS, make_video
+
+        if not HAVE_VIDEO_TOOLS:
+            self.skipTest("FFmpeg and FFprobe are required")
+        video = make_video(self.home / "Movie scene.mp4", rate=10, duration=4)
+        matches = {action[0]: action for action in self.window.drop_actions_for(video)}
+        matches["Extract Frames"][4]()
+        images = self.window.pages["Images"]
+        panel = images.frames
+        self.assertEqual(images.views.get_visible_child_name(), "frames")
+        self.assertEqual([images.views.get_page(images.views.get_child_by_name(name)).get_title()
+                          for name in ("frames", "convert", "strip")],
+                         ["Extract Frames", "Convert Images", "Strip Metadata"])
+        self.wait(lambda: panel.index is not None and panel.shown == (0, 0.0))
+        self.assertIn("96 × 64", panel.metadata.get_text())
+        self.assertIn("40 frames", panel.metadata.get_text())
+        self.assertIsInstance(panel.picture.get_paintable(), Gdk.Texture)
+
+        panel._seek(0.3)
+        panel._seek(1.2)
+        self.wait(lambda: panel.shown == (12, 1.2))
+        self.click(panel, "Play preview")
+        self.wait(lambda: panel.shown is not None and panel.shown[0] > 12)
+        self.click(panel, "Pause preview")
+
+        panel.jump.set_text("2.500")
+        self.click(panel, "Jump")
+        self.wait(lambda: panel.shown == (25, 2.5))
+        self.click(panel, "Previous frame")
+        self.wait(lambda: panel.shown == (24, 2.4))
+        self.click(panel, "Next frame")
+        self.wait(lambda: panel.shown == (25, 2.5))
+
+        self.click(panel, "Save current frame")
+        self.wait(lambda: self.window.job is None)
+        output = self.home / "Movie scene_frames" / "frame_000001.png"
+        data, _ = preview_frame(panel.info, panel.index, 25, 0, Job())
+        self.assertEqual(output.read_bytes(), data)
+        self.assertIn("1 image", self.page_text(panel.results))
+
+        from ame_toolkit.core.frames import FrameEstimate
+
+        panel.mode.set_selected(1)
+        with patch.object(panel, "_estimate", return_value=FrameEstimate(1500, 4096, 10**10)):
+            self.click(panel, "Extract frames")
+            self.wait(lambda: self.window.get_visible_dialog() is not None)
+            dialog = self.window.get_visible_dialog()
+            self.assertEqual(dialog.get_heading(), "Start a large extraction?")
+            self.click(dialog, "Cancel")
+            self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.assertEqual(list(output.parent.glob("*.png")), [output])
+        panel.mode.set_selected(0)
+
+        for theme in ("light", "dark"):
+            if not self.window.has_css_class(f"theme-{theme}"):
+                self.window.toggle_theme()
+            self.wait(lambda: self.window.has_css_class(f"theme-{theme}"))
+            self.assertTrue(panel.picture.get_mapped())
+        left = panel.layout.get_first_child()
+        right = left.get_next_sibling()
+        self.wait(lambda: right.compute_bounds(panel.layout)[1].get_x() > 0)
+        self.window.unmaximize()
+        self.window.set_default_size(360, 650)
+        self.wait(lambda: self.window.get_width() <= 360)
+        self.wait(lambda: right.compute_bounds(panel.layout)[1].get_y() > left.get_height())
+        self.wait(lambda: panel.layout.get_width() <= self.window.get_width())
+        self.assertFalse(images._image_settings.get_visible())
+        self.assertEqual(images.get_policy()[0], Gtk.PolicyType.NEVER)
+
+    def test_frame_playback_waits_through_gap_and_resumes_without_extra_decodes(self):
+        from pathlib import Path
+        from ame_toolkit import frames_ui
+        from tests.test_frames import HAVE_VIDEO_TOOLS, make_video
+
+        if not HAVE_VIDEO_TOOLS:
+            self.skipTest("FFmpeg and FFprobe are required")
+        video = make_video(self.home / "long gap.mkv", rate=1, duration=20, frames=3, codec="ffv1",
+                           filters="setpts='5*N'")
+        self.window.navigate_tab("Images", "frames")
+        panel = self.window.pages["Images"].frames
+        panel.load_video(Path(video))
+        self.wait(lambda: panel.index is not None and panel.shown == (0, 0))
+        clock = [100.0]
+        with patch.object(frames_ui, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(frames_ui, "preview_frame", wraps=frames_ui.preview_frame) as decode:
+            self.click(panel, "Play preview")
+            clock[0] = 101
+            until = time.monotonic() + 0.25
+            self.wait(lambda: time.monotonic() >= until)
+            self.assertEqual(decode.call_count, 0)
+            self.assertEqual(panel.shown, (0, 0))
+            self.click(panel, "Pause preview")
+            clock[0] = 106
+            self.click(panel, "Play preview")
+            clock[0] = 109
+            until = time.monotonic() + 0.15
+            self.wait(lambda: time.monotonic() >= until)
+            self.assertEqual(decode.call_count, 0)
+            clock[0] = 110
+            self.wait(lambda: panel.shown == (1, 5))
+            self.assertEqual(decode.call_count, 1)
+            panel.stop_playback()
+
+    def test_timeline_decoding_serializes_rapid_requests_and_cancels_on_destroy(self):
+        from threading import Event, Lock
+        from ame_toolkit import frames_ui
+        from tests.test_frames import HAVE_VIDEO_TOOLS, make_video
+
+        if not HAVE_VIDEO_TOOLS:
+            self.skipTest("FFmpeg and FFprobe are required")
+        video = make_video(self.home / "rapid.mp4", duration=4)
+        self.window.navigate_tab("Images", "frames")
+        panel = self.window.pages["Images"].frames
+        panel.load_video(video)
+        self.wait(lambda: panel.index is not None and panel.shown == (0, 0))
+
+        active = peak = 0
+        lock = Lock()
+        cancelled = Event()
+        finished = Event()
+        decoder = frames_ui.preview_frame
+
+        def preview(info, index, number, timestamp, job):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                if number in (20, 50):
+                    job.cancelled.wait(3)
+                    cancelled.set()
+                    time.sleep(0.12)
+                    job.check()
+                return decoder(info, index, number, timestamp, job)
+            finally:
+                with lock:
+                    active -= 1
+                if number == 50:
+                    finished.set()
+
+        with patch.object(frames_ui, "preview_frame", side_effect=preview) as requests:
+            panel._request(20, panel.index.time(20), debounce=False)
+            self.wait(lambda: requests.call_count == 1)
+            panel.timeline.set_value(panel.index.time(30))
+            panel.timeline.set_value(panel.index.time(40))
+            self.wait(lambda: panel.shown and panel.shown[0] == 40)
+            self.assertTrue(cancelled.is_set())
+            self.assertEqual([call.args[2] for call in requests.call_args_list], [20, 40])
+            self.assertEqual(peak, 1)
+            scratch = panel.index.path.parent
+            panel._request(50, panel.index.time(50), debounce=False)
+            self.wait(lambda: requests.call_count == 3)
+            self.window.destroy()
+            self.wait(lambda: panel._closed and finished.is_set())
+            self.assertTrue(requests.call_args.args[-1].cancelled.is_set())
+            self.wait(lambda: not scratch.exists())
+
+    def test_avi_keyboard_steps_to_missing_timestamp_and_stale_source_invalidates_ui(self):
+        from gi.repository import Gdk, Gtk
+        from tests.test_frames import HAVE_VIDEO_TOOLS, make_video
+
+        if not HAVE_VIDEO_TOOLS:
+            self.skipTest("FFmpeg and FFprobe are required")
+        video = make_video(self.home / "B frames.avi", frames=20, extra=("-bf", "2"))
+        self.window.navigate_tab("Images", "frames")
+        page = self.window.pages["Images"]
+        self.assertTrue(page._handle_drop((video,)))
+        panel = page.frames
+        self.wait(lambda: panel.index is not None and panel.shown == (0, 0))
+        self.assertFalse(panel.index.timing_exact)
+        panel._request(18, panel.index.time(18), debounce=False)
+        self.wait(lambda: panel.shown and panel.shown[0] == 18)
+        panel.picture.grab_focus()
+        keys = next(control for control in panel.picture.get_parent().get_parent().observe_controllers()
+                    if isinstance(control, Gtk.EventControllerKey))
+        self.assertTrue(keys.emit("key-pressed", Gdk.KEY_Right, 0, Gdk.ModifierType(0)))
+        self.wait(lambda: panel.shown and panel.shown[0] == 19)
+        self.assertFalse(panel.following.is_sensitive())
+        self.assertTrue(keys.emit("key-pressed", Gdk.KEY_Left, 0, Gdk.ModifierType(0)))
+        self.wait(lambda: panel.shown and panel.shown[0] == 18)
+        twin = self.home / "twin.avi"
+        shutil.copy2(video, twin)
+        twin.replace(video)
+        self.click(panel, "Save current frame")
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        self.assertIn("Reload the video", self.window.get_visible_dialog().get_body())
+        self.assertIsNone(panel.index)
+        self.assertIsNone(panel.picture.get_paintable())
+        self.assertFalse(panel.save.is_sensitive())
+        self.assertFalse((self.home / "B frames_frames").exists())
+
+    def test_convert_entry_points_reset_resize_and_tab_edits_are_preserved(self):
+        from gi.repository import Gtk
+
+        photo = self.home / "example.png"
+        photo.touch()
+        page = self.window.pages["Images"]
+        page.open_resize((photo,))
+        page._width.set_value(320)
+        convert = next(action[4] for action in self.window.drop_actions_for(photo) if action[0] == "Convert Format")
+        convert()
+        self.assertFalse(page._resize_enabled.get_active())
+        self.assertEqual(page._width.get_value(), 0)
+        self.assertEqual(page._fmt_row.get_selected(), 0)
+
+        page._resize_enabled.set_active(True)
+        page._width.set_value(640)
+        page.views.set_visible_child_name("strip")
+        page.views.set_visible_child_name("convert")
+        self.assertTrue(page._resize_enabled.get_active())
+        self.assertEqual(page._width.get_value(), 640)
+
+        self.window.open_palette()
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        search = next(self.widgets(self.window.get_visible_dialog(), Gtk.SearchEntry))
+        search.set_text("convert images")
+        self.wait(lambda: any(row.get_name() == "sub:images:convert"
+                              for row in self.widgets(self.window.get_visible_dialog(), Gtk.ListBoxRow)))
+        search.emit("activate")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.assertFalse(page._resize_enabled.get_active())
+
+        page.open_resize((photo,))
+        other = self.home / "another.png"
+        other.touch()
+        self.window.route_dropped_paths((photo, other))
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        review = self.window.get_visible_dialog()
+        self.wait(lambda: not review._checking)
+        self.activate_row(review, "Convert format")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.assertEqual(page._sources, (photo, other))
+        self.assertFalse(page._resize_enabled.get_active())
+
+    def test_indexed_long_gap_range_requires_confirmation_in_gtk(self):
+        from ame_toolkit.frames_ui import Sampling
+        from tests.test_frames import HAVE_VIDEO_TOOLS, make_gap_video
+
+        if not HAVE_VIDEO_TOOLS:
+            self.skipTest("FFmpeg and FFprobe are required")
+        video = make_gap_video(self.home / "wide gap.mp4")
+        self.window.navigate_tab("Images", "frames")
+        panel = self.window.pages["Images"].frames
+        panel.load_video(video)
+        self.wait(lambda: panel.index is not None and panel.shown == (0, 0))
+        panel.mode.set_selected(Sampling.RANGE)
+        panel.end.set_text("10.5")
+        self.assertIn("Images · 1,050", panel.summary.get_text())
+        self.click(panel, "Extract frames")
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        self.assertEqual(self.window.get_visible_dialog().get_heading(), "Start a large extraction?")
+        self.click(self.window.get_visible_dialog(), "Cancel")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.assertFalse((self.home / "wide gap_frames").exists())
+
+    def test_workflows_home_palette_and_narrow_themes(self):
+        from gi.repository import Gtk
+
+        home = self.window.pages["Home"]
+        home.refresh_workflows()
+        self.wait(lambda: self.window.job is None)
+        labels = [lbl.get_label() for lbl in self.widgets(home.workflows_grid, Gtk.Label)]
+        self.assertIn("Prepare Resume", labels)
+        self.assertIn("Share Project", labels)
+
+        from gi.repository import Gdk
+        from ame_toolkit.core.workflows import BUILTIN_WORKFLOWS, symbolic_icon
+
+        theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        for wf in BUILTIN_WORKFLOWS:
+            self.assertFalse(wf.icon.endswith("-symbolic"), wf.icon)
+            self.assertTrue(theme.has_icon(symbolic_icon(wf.icon)), symbolic_icon(wf.icon))
+
+        self.window.open_palette()
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dialog = self.window.get_visible_dialog()
+        search = next(self.widgets(dialog, Gtk.SearchEntry))
+        search.set_text("gaming clip")
+        self.wait(lambda: any(row.get_name() == "workflow:prepare-gaming-clip"
+                              for row in self.widgets(dialog, Gtk.ListBoxRow)))
+        search.emit("activate")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Workflows")
+
+        page = self.window.pages["Workflows"]
+        for appearance in ("dark", "light"):
+            if self.window.has_css_class("theme-dark") != (appearance == "dark"):
+                self.window.toggle_theme()
+            self.window.set_default_size(360, 680)
+            self.wait(lambda: self.window.split.get_collapsed())
+            self.assertEqual(self.window.stack.get_visible_child_name(), "Workflows")
+            self.assertTrue(page.is_visible())
+
+    def test_target_size_compression_ui_and_batch_retry(self):
+        from gi.repository import Gtk
+        from ame_toolkit.core.jobs import BatchFailure, BatchResult
+
+        self.window.navigate_tab("Documents", "compress")
+        docs = self.window.pages["Documents"]
+        docs._compress_mode_row.set_selected(1)
+        self.wait(lambda: docs._pdf_target_row.get_visible())
+        docs._pdf_target_row.set_selected(5)  # Custom
+        self.wait(lambda: docs._pdf_custom_val.get_visible())
+
+        self.window.navigate_tab("Images", "target")
+        images = self.window.pages["Images"]
+        self.wait(lambda: images._img_target_row.get_visible())
+        images._img_target_row.set_selected(5)  # Custom
+        self.wait(lambda: images._img_custom_val.get_visible())
+
+        retried = []
+        failed_src = self.home / "bad.jpg"
+        failed_src.write_bytes(b"bad")
+        ok_out = self.home / "ok.jpg"
+        ok_out.write_bytes(b"ok")
+        batch = BatchResult(
+            succeeded=((self.home / "good.jpg", (ok_out, 200, 100, False)),),
+            failed=(BatchFailure(source=failed_src, error="unreadable image"),),
+        )
+        images._show_batch_results(
+            "Compressed",
+            batch,
+            retry_callback=lambda fs: retried.extend(fs),
+            target_bytes=50,
+        )
+        texts = [lbl.get_label() for lbl in self.widgets(images.results, Gtk.Label)]
+        self.assertTrue(any("could not be reached" in t for t in texts))
+        self.click(images.results, "Retry failed items")
+        self.assertEqual(retried, [failed_src])
+
+    def test_motion_springs_spatial_stacks_and_instant_shortcuts(self):
+        from gi.repository import Adw, Gtk
+        from ame_toolkit.widgets import animate_progress, animate_reveal
+
+        gtk_settings = Gtk.Settings.get_default()
+        orig_anim = bool(gtk_settings.get_property("gtk-enable-animations"))
+        try:
+            for enabled in (True, False):
+                gtk_settings.set_property("gtk-enable-animations", enabled)
+                card = Gtk.Label(label="Preview")
+                revealer = animate_reveal(card)
+                self.assertIsInstance(revealer, Gtk.Revealer)
+                if not enabled:
+                    self.assertTrue(revealer.get_reveal_child())
+                    self.assertEqual(card.get_opacity(), 1.0)
+                else:
+                    self.assertEqual(revealer.get_transition_type(), Gtk.RevealerTransitionType.SLIDE_DOWN)
+                    self.assertEqual(revealer.get_transition_duration(), 180)
+                    # Clear any pending idle/spring cleanly before next iteration
+                    if getattr(revealer, "_reveal_spring", None) is not None:
+                        revealer._reveal_spring.skip()
+
+                bar = Gtk.ProgressBar(fraction=0.1)
+                first = animate_progress(bar, 0.8)
+                second = animate_progress(bar, 0.35)
+                if enabled:
+                    self.assertIsInstance(first, Adw.SpringAnimation)
+                    self.assertIsInstance(second, Adw.SpringAnimation)
+                    active = getattr(bar, "_progress_spring", None)
+                    if active is not None:
+                        self.assertIs(active, second)
+                        second.skip()
+                    else:
+                        self.assertAlmostEqual(bar.get_fraction(), 0.35, places=3)
+                else:
+                    self.assertIsNone(first)
+                    self.assertIsNone(second)
+                    self.assertAlmostEqual(bar.get_fraction(), 0.35, places=3)
+                self.assertIsNone(getattr(bar, "_progress_spring", None))
+        finally:
+            gtk_settings.set_property("gtk-enable-animations", orig_anim)
+
+        for name in ("Documents", "Images", "Archives", "Media", "Dev Tools", "File Inspector", "Storage"):
+            page = self.window.pages[name]
+            self.assertEqual(page.views.get_transition_type(), Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+            self.assertEqual(page.views.get_transition_duration(), 170)
+
+        self.window.activate_action("win.page2", None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Organizer")
+        self.assertEqual(self.window.stack.get_transition_type(), Gtk.StackTransitionType.NONE)
+        self.assertEqual(self.window.stack.get_transition_duration(), 0)
+        self.assertFalse(self.window.stack.get_transition_running())
+        self.wait(lambda: self.window.job is None)
+
+        self.window.activate_action("win.home_back", None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Home")
+        self.assertEqual(self.window.stack.get_transition_type(), Gtk.StackTransitionType.NONE)
+        self.assertEqual(self.window.stack.get_transition_duration(), 0)
+        self.assertFalse(self.window.stack.get_transition_running())
+
+    def test_animate_progress_interrupts_smoothly_without_snapping(self):
+        from unittest.mock import MagicMock
+        from gi.repository import Gtk
+        from ame_toolkit.widgets import animate_progress
+
+        gtk_settings = Gtk.Settings.get_default()
+        orig_anim = bool(gtk_settings.get_property("gtk-enable-animations"))
+        try:
+            gtk_settings.set_property("gtk-enable-animations", True)
+            bar = Gtk.ProgressBar(fraction=0.25)
+            fake_prev = MagicMock()
+            fake_prev.get_velocity.return_value = 1.75
+            bar._progress_spring = fake_prev
+
+            next_spring = animate_progress(bar, 0.8)
+            fake_prev.get_velocity.assert_called_once()
+            fake_prev.pause.assert_called_once()
+            fake_prev.skip.assert_not_called()
+            self.assertIsNotNone(next_spring)
+            self.assertAlmostEqual(next_spring.get_value_from(), 0.25, places=3)
+            self.assertAlmostEqual(next_spring.get_value_to(), 0.8, places=3)
+            self.assertAlmostEqual(next_spring.get_initial_velocity(), 1.75, places=3)
+            self.assertAlmostEqual(bar.get_fraction(), 0.8, places=3)
+        finally:
+            gtk_settings.set_property("gtk-enable-animations", orig_anim)
+
+    def test_opaque_pages_stable_stack_and_skip_redundant_rebuilds(self):
+        from unittest.mock import patch
+        from gi.repository import Gtk
+
+        home = self.window.pages["Home"]
+        self.assertTrue(home.has_css_class("wb-page"))
+        self.assertTrue(self.window.stack.get_hhomogeneous())
+        self.assertTrue(self.window.stack.get_vhomogeneous())
+
+        self.window.navigate("Workflows")
+        wf_page = self.window.pages["Workflows"]
+        self.assertTrue(wf_page.has_css_class("wb-page"))
+        self.wait(lambda: self.window.job is None)
+
+        with patch.object(wf_page, "_render_workflow_list") as render_list, \
+                patch.object(wf_page, "_render_editor") as render_editor:
+            wf_page.enter()
+            render_list.assert_not_called()
+            render_editor.assert_not_called()
+
+        home.refresh_workflows()
+        first_chip = home.workflows_grid.get_first_child()
+        home.refresh_workflows()
+        self.assertIs(home.workflows_grid.get_first_child(), first_chip)
+
+        home.set_drives(self.window.drives)
+        with patch.object(home, "set_drives") as set_drives:
+            home.enter()
+            set_drives.assert_not_called()
+        self.wait(lambda: self.window.job is None)
+
+        self.window.navigate("Home", instant=True)
+        self.wait(lambda: self.window.job is None)
+        with patch.object(self.window, "_animations_active", return_value=True), \
+                patch.object(self.window.stack, "set_visible_child_full", wraps=self.window.stack.set_visible_child_full) as switch:
+            self.window.navigate("Workflows")
+            switch.assert_called_once_with("Workflows", Gtk.StackTransitionType.CROSSFADE)
+            self.assertEqual(self.window.stack.get_transition_duration(), 90)
+            self.wait(lambda: self.window.job is None)
+
+    def test_corrupt_workflows_json_resilient_on_home_and_palette(self):
+        from gi.repository import Gtk
+        from ame_toolkit.core.workflows import workflows_file
+
+        cfg = workflows_file()
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text("{not valid json", encoding="utf-8")
+
+        home = self.window.pages["Home"]
+        home.refresh_workflows()
+        self.assertIsNone(home.workflows_grid.get_first_child())
+
+        self.window.activate_action("win.palette", None)
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dialog = self.window.get_visible_dialog()
+        listbox = next(self.widgets(dialog, Gtk.ListBox))
+        self.assertIsNotNone(listbox.get_row_at_index(0))
+        dialog.force_close()
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+
+    def test_images_batch_results_passes_all_outputs_to_pdf_action(self):
+        from ame_toolkit.core.jobs import BatchResult
+
+        src1 = self.home / "one.jpg"
+        src2 = self.home / "two.jpg"
+        out1 = self.home / "one-out.jpg"
+        out2 = self.home / "two-out.jpg"
+        for p in (src1, src2, out1, out2):
+            p.write_bytes(b"img")
+
+        self.window.navigate("Images")
+        self.wait(lambda: self.window.job is None)
+        img_page = self.window.pages["Images"]
+        batch = BatchResult(
+            succeeded=((src1, (out1, 100, 50, True)), (src2, (out2, 100, 50, True))),
+            failed=(),
+        )
+        img_page._show_batch_results("Compressed", batch, include_strip=False)
+        self.click(img_page.results, "Images → PDF →")
+        self.wait(lambda: self.window.job is None)
+        docs = self.window.pages["Documents"]
+        self.assertEqual(docs._image_sources, (out1, out2))
+
+    def test_workflow_preview_and_crud_ui(self):
+        from ame_toolkit.core import workflows
+
+        src = self.home / "cv.docx"
+        src.write_bytes(b"docx")
+        self.window.navigate("Workflows")
+        self.wait(lambda: self.window.job is None)
+        wf_page = self.window.pages["Workflows"]
+        wf_page.select_workflow("prepare-resume")
+        wf_page._set_inputs((src,))
+        wf_page._run_preview()
+        preview_text = self.page_text(wf_page._preview_box)
+        self.assertIn("Intermediate:", preview_text)
+        self.assertIn("not saved to output folder", preview_text)
+
+        dup = workflows.duplicate_workflow("prepare-resume", "Resume Copy")
+        wf_page._reload_workflows(keep_selection=False, preferred_id=dup.id)
+        self.assertEqual(wf_page._selected_id, dup.id)
+        workflows.delete_workflow(dup.id)
+        wf_page._reload_workflows(keep_selection=False)
+        self.assertNotIn(dup.id, {w.id for w in wf_page._workflows})
