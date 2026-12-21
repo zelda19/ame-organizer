@@ -104,6 +104,13 @@ TOOLS: tuple[ToolSpec, ...] = (
         tone="dev",
     ),
     ToolSpec(
+        "Job Tracker", "Job Tracker", "Track job applications, follow-ups and stats",
+        "Workspace & System", "x-office-address-book", None,
+        ("job", "jobs", "tracker", "application", "pipeline", "resume", "cv",
+         "interview", "offer", "ghost", "follow up", "career", "stats"),
+        tone="jobs",
+    ),
+    ToolSpec(
         "Quick Notes", "Quick Notes", "Save local notes with #tags",
         "Workspace & System", "document-edit", "8",
         ("notes", "tag", "markdown", "export", "prompt", "idea", "job"),
@@ -181,6 +188,10 @@ SUB_TOOLS: tuple[SubToolSpec, ...] = (
     SubToolSpec("sub:dev:diff", "Text Diff", "Compare two snippets line by line", "Dev Tools", "diff", "utilities-terminal", ("diff", "compare", "text", "lines"), "dev"),
     SubToolSpec("sub:dev:text", "Text Cleaner", "Trim, dedupe, sort, and change case", "Dev Tools", "text", "utilities-terminal", ("clean", "trim", "dedupe", "sort", "case", "snake", "camel"), "dev"),
     SubToolSpec("sub:dev:generate", "Password Generator", "Generate CSPRNG passwords, tokens and UUIDs", "Dev Tools", "generate", "utilities-terminal", ("password", "token", "uuid", "random", "generate"), "dev"),
+    SubToolSpec("sub:jobs:pipeline", "Job Pipeline", "Browse, search and filter job applications", "Job Tracker", "pipeline", "x-office-address-book", ("job", "jobs", "tracker", "pipeline", "application"), "jobs"),
+    SubToolSpec("sub:jobs:add", "Add Job Application", "Log a new job application quickly", "Job Tracker", "pipeline", "list-add", ("job", "add", "new", "apply", "application"), "jobs"),
+    SubToolSpec("sub:jobs:followups", "Job Follow-Ups", "Review overdue follow-ups and ghost radar", "Job Tracker", "followups", "alarm", ("job", "follow up", "ghost", "radar", "overdue"), "jobs"),
+    SubToolSpec("sub:jobs:stats", "Job Statistics", "View response rates, funnel and breakdowns", "Job Tracker", "stats", "view-list", ("job", "stats", "statistics", "funnel", "platform", "resume"), "jobs"),
 )
 
 SUB_TOOL_MAP: dict[str, SubToolSpec] = {item.id: item for item in SUB_TOOLS}

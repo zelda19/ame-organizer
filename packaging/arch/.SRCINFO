@@ -1,6 +1,6 @@
 pkgbase = ame-toolkit
 	pkgdesc = Native file, backup and project tools for Linux
-	pkgver = 2.1.0
+	pkgver = 2.2.0
 	pkgrel = 1
 	url = https://github.com/zelda19/ame-toolkit
 	arch = any
@@ -30,7 +30,7 @@ pkgbase = ame-toolkit
 	optdepends = libreoffice-fresh: convert Office documents to PDF and PDF to Word
 	optdepends = ffmpeg: extract audio, compress video and export GIFs
 	optdepends = qpdf: password-protect and unlock PDFs with AES-256
-	source = ame-toolkit-2.1.0.tar.gz
-	sha256sums = ea73569e3177c62266e229436f8e0e5bf989d5cc472eef66989354bfd3eceaf7
+	source = ame-toolkit-2.2.0.tar.gz
+	sha256sums = a7f3c67bc59b390153e7984a67759735515806b9dc04b32cc7a9f73eebd1b5d3
 
 pkgname = ame-toolkit

@@ -452,7 +452,7 @@ class WindowTests(TemporaryHome):
         self.assertEqual(set(self.window.rows.keys()), {"Home", "Workflows", "Recent Files", "Activity", "Settings"})
         self.assertEqual(set(self.window.tool_group_rows.keys()),
                          {"Organizer", "Archives", "Documents", "Images", "Media",
-                          "Dev Tools", "File Inspector", "Quick Notes", "Services"})
+                          "Dev Tools", "File Inspector", "Job Tracker", "Quick Notes", "Services"})
         self.assertFalse(self.window.back_btn.get_visible())
 
         self.window.activate_action("win.page2", None)
@@ -1549,3 +1549,424 @@ class WindowTests(TemporaryHome):
         workflows.delete_workflow(dup.id)
         wf_page._reload_workflows(keep_selection=False)
         self.assertNotIn(dup.id, {w.id for w in wf_page._workflows})
+
+    def test_job_tracker_empty_browse_add_filter_followup_stats_and_themes(self):
+        from datetime import date
+        from gi.repository import Adw, Gtk
+        from ame_toolkit.core import jobtracker as jt
+
+        # Browsing empty Job Tracker creates zero DB files on disk
+        self.window.navigate("Job Tracker")
+        self.wait(lambda: self.window.job is None)
+        page = self.window.pages["Job Tracker"]
+        self.assertFalse(jt.jobs_path().exists())
+        self.wait(lambda: page.pipeline_list.get_mapped() and page.pipeline_list.get_width() > 0)
+        self.assertIn("Track your job hunt privately", self.page_text(page.pipeline_list))
+        self.assertEqual(page._active_filter, "Active")
+
+        self.click(page.tabs, "Statistics")
+        self.assertEqual(page.stat_cards["total"].get_text(), "0")
+        for chart in (page.platform_box, page.resume_box, page.setup_box):
+            self.assertFalse(list(self.widgets(chart, Gtk.ProgressBar)))
+        self.assertIn("No platform data yet", self.page_text(page.platform_box))
+        self.assertIn("No resume version data yet", self.page_text(page.resume_box))
+        self.assertIn("No work setup data yet", self.page_text(page.setup_box))
+        self.click(page.tabs, "Pipeline")
+
+        # Palette exposes all Job Tracker entries
+        self.window.open_palette()
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        palette = self.window.get_visible_dialog()
+        search = next(self.widgets(palette, Gtk.SearchEntry))
+        search.set_text("job")
+        self.wait(lambda: True)
+        row_names = {r.get_name() for r in self.widgets(palette, Gtk.ListBoxRow)}
+        for expected_id in ("Job Tracker", "sub:jobs:pipeline", "sub:jobs:add", "sub:jobs:followups", "sub:jobs:stats"):
+            self.assertIn(expected_id, row_names)
+        palette.force_close()
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+
+        # Add a recent application via the normal form, alongside overdue and closed fixtures.
+        today = date.today()
+        self.click(page, "+ Add Application")
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        add = self.window.get_visible_dialog()
+        fields = {field.get_title(): field for field in self.widgets(add, Adw.EntryRow)}
+        fields["Company *"].set_text("Initech")
+        fields["Role *"].set_text("SOC Analyst")
+        self.click(add, "Add")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.assertEqual(jt.list_applications()[0].company, "Initech")
+        a1 = jt.add_application(
+            "Globex Corp", "IT Support Specialist",
+            platform="JobStreet", work_setup="Onsite", resume_version="CV-Support.pdf",
+            applied_at=date.fromordinal(today.toordinal() - 16).isoformat(),
+            follow_up_at=date.fromordinal(today.toordinal() - 1).isoformat(),
+            today=today,
+        )
+        jt.add_application("Declined Ltd", "IT", status="Rejected", platform="Indeed")
+        jt.add_application("Silent Ltd", "IT", status="Ghosted", platform="Indeed")
+        page.reload()
+        self.assertEqual(page.summary_btns["total"].get_label(), "4 total")
+        self.assertEqual(page.summary_btns["active"].get_label(), "2 active")
+        # Globex Corp is BOTH overdue and likely ghosted: must count as 1 unique follow-up, not 2
+        self.assertEqual(page.summary_btns["followup"].get_label(), "1 need follow-up")
+        # Default filter is Active (2 apps, no controls row inside GridView)
+        self.assertEqual(page.pipeline_list.get_model().get_n_items(), 2)
+        self.assertEqual(page._filter_buttons["Closed"].get_label(), "Closed (2)")
+        page._filter_buttons["Closed"].emit("clicked")
+        self.wait(lambda: page.pipeline_list.get_model().get_n_items() == 2)
+        self.assertIn("Declined Ltd", self.page_text(page.pipeline_list))
+        self.assertIn("Silent Ltd", self.page_text(page.pipeline_list))
+        page._filter_buttons["All"].emit("clicked")
+        self.wait(lambda: page.pipeline_list.get_model().get_n_items() == 4)
+
+        # Resume dropdown filter
+        res_idx = page._resume_options.index("CV-Support.pdf")
+        page.resume_dropdown.set_selected(res_idx)
+        self.wait(lambda: page.pipeline_list.get_model().get_n_items() == 1)
+        self.assertIn("Globex Corp", self.page_text(page.pipeline_list))
+        page.resume_dropdown.set_selected(0)
+        self.wait(lambda: page.pipeline_list.get_model().get_n_items() == 4)
+
+        # Debounced search
+        page.search_entry.set_text("globex")
+        self.wait(lambda: page.pipeline_list.get_model().get_n_items() == 1)
+        text = self.page_text(page.pipeline_list)
+        self.assertIn("Globex Corp", text)
+        self.assertNotIn("Initech", text)
+        page.search_entry.set_text("")
+        self.wait(lambda: "Initech" in self.page_text(page.pipeline_list))
+
+        # Follow-Ups tab renders overdue + likely ghosted and inline follow-up works
+        self.click(page.tabs, "Follow-Ups")
+        self.wait(lambda: "Globex Corp" in self.page_text(page.followup_list))
+        self.assertIn("Follow-up due", self.page_text(page.followup_list))
+        self.click(page.followup_list, "Log Follow-Up")
+        self.assertTrue(any(event.event_type == "follow_up" for event in jt.list_events(a1.id)))
+        self.assertEqual(page.summary_btns["followup"].get_label(), "0 need follow-up")
+
+        # Wide Master-Detail side inspector updates status without opening a modal dialog
+        self.window.set_default_size(1024, 740)
+        self.wait(lambda: self.window.get_width() >= 900)
+        self.click(page.tabs, "Pipeline")
+        page.search_entry.set_text("globex")
+        self.wait(lambda: any(b.get_mapped() and (b.get_tooltip_text() or "").startswith("Open details for Globex")
+                              for b in self.widgets(page.pipeline_list, Gtk.Button)))
+        self.click(page.pipeline_list, "Open details for Globex Corp — IT Support Specialist")
+        self.wait(lambda: page.inspector_pane.get_visible())
+        self.assertIsNone(self.window.get_visible_dialog())
+        self.click(page.inspector_pane, "Interview")
+        self.wait(lambda: jt.get_application(a1.id).status == "Interview")
+        self.assertEqual(page.summary_btns["interviews"].get_label(), "1 interview")
+        page.close_inspector()
+        self.assertFalse(page.inspector_pane.get_visible())
+
+        self.click(page.tabs, "Statistics")
+        self.assertEqual(page.stat_cards["total"].get_text(), "4")
+        self.assertEqual(page.stat_cards["response"].get_text(), "50.0%")
+        funnel_text = self.page_text(page.funnel_box)
+        for heading in ("Applied", "Replied", "Interview", "Offer", "Rejected", "Ghosted"):
+            self.assertIn(heading, funnel_text)
+        funnel_bars = list(self.widgets(page.funnel_box, Gtk.ProgressBar))
+        self.assertEqual(len(funnel_bars), 6)
+        self.assertAlmostEqual(funnel_bars[0].get_fraction(), 1.0)
+        self.assertAlmostEqual(funnel_bars[1].get_fraction(), 0.5)
+        self.assertAlmostEqual(funnel_bars[3].get_fraction(), 0.0)
+        self.assertAlmostEqual(funnel_bars[4].get_fraction(), 0.25)
+        self.assertAlmostEqual(funnel_bars[5].get_fraction(), 0.25)
+        natural_height = lambda bar: bar.measure(Gtk.Orientation.VERTICAL, -1)[1]
+        self.assertEqual(natural_height(funnel_bars[3]), natural_height(funnel_bars[0]))
+        for chart, fractions in ((page.platform_box, [0.5, 0.5]), (page.resume_box, [1 / 3, 1.0]),
+                                 (page.setup_box, [0.5])):
+            self.assertEqual([bar.get_fraction() for bar in self.widgets(chart, Gtk.ProgressBar)], fractions)
+            for text in ("applied", "interview", "% ghosted", "Reply rate · 0–100%"):
+                self.assertIn(text, self.page_text(chart))
+        self.assertIn("CV-Support.pdf", self.page_text(page.resume_box))
+        self.assertIn("50% ghosted", self.page_text(page.platform_box))
+
+        self.window.set_default_size(360, 680)
+        self.wait(lambda: self.window.split.get_collapsed())
+
+        # Narrow modal fallback works
+        self.click(page.tabs, "Pipeline")
+        self.wait(lambda: page.pipeline_list.get_mapped())
+        self.click(page.pipeline_list, "Open details for Globex Corp — IT Support Specialist")
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        self.window.get_visible_dialog().force_close()
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+
+        # Home Quick actions stays at 12 tiles (4x3) and narrow <=560sp breakpoint still fires
+        self.window.navigate("Home")
+        self.wait(lambda: self.window.job is None)
+        home = self.window.pages["Home"]
+        self.assertEqual(len(list(self.widgets(home.quick_grid, Gtk.Button))), 12)
+        self.assertFalse(self.window.offline_pill.get_visible())
+        self.assertFalse(home.mascot.get_visible())
+
+    def test_job_tracker_bounds_keyboard_and_motion(self):
+        from gi.repository import Gtk
+        from ame_toolkit.core import jobtracker as jt
+
+        for index in range(200):
+            jt.add_application(
+                f"Example {index} — {'LongCompanyName' * 6}", "Customer Support Specialist",
+                applied_at="2026-01-01", follow_up_at="2026-01-02",
+                resume_version="Senior-Technical-Support-Specialist-January-2026.pdf",
+            )
+        gtk = Gtk.Settings.get_default()
+        self.addCleanup(gtk.set_property, "gtk-enable-animations", gtk.get_property("gtk-enable-animations"))
+        gtk.set_property("gtk-enable-animations", False)
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+
+        for width, height in ((980, 720), (360, 680), (300, 340)):
+            self.window.set_default_size(width, height)
+            self.wait(lambda: self.window.get_width() == width and self.window.get_height() == height)
+            for dark in (True, False):
+                if self.window.has_css_class("theme-dark") != dark:
+                    self.window.toggle_theme()
+                for tab in ("Pipeline", "Follow-Ups", "Statistics"):
+                    with self.subTest(width=width, height=height, dark=dark, tab=tab):
+                        self.click(page.tabs, tab)
+                        visible = page.views.get_visible_child()
+                        frames = []
+                        visible.add_tick_callback(lambda *_: frames.append(True) or False)
+                        self.wait(lambda: frames and visible.get_width() > 0 and visible.get_mapped())
+                        self.assertFalse(page.views.get_transition_running())
+                        self.assertLessEqual(page.get_width(), self.window.get_width())
+                        self.assertLessEqual(page.body.get_width(), page.get_width())
+
+        self.click(page.tabs, "Pipeline")
+        self.wait(lambda: page.pipeline_list.get_mapped())
+        # Default pagination is 25 / page
+        self.assertEqual(page.pipeline_list.get_model().get_n_items(), 25)
+        self.assertIn("Showing 1–25 of 200", page.page_info_label.get_text())
+        page.next_page_btn.emit("clicked")
+        self.wait(lambda: "Showing 26–50 of 200" in page.page_info_label.get_text())
+        page.page_size_dropdown.set_selected(2)  # All
+        self.wait(lambda: page.pipeline_list.get_model().get_n_items() == 200)
+        page.page_size_dropdown.set_selected(0)  # Back to 25
+        self.wait(lambda: page.pipeline_list.get_model().get_n_items() == 25)
+
+        # Inline status popover changes stage in 1 click without opening a dialog
+        first_row = next(w for w in self.widgets(page.pipeline_list, Gtk.Box) if w.has_css_class("job-row"))
+        first_id = first_row.application.id
+        status_btn = next(w for w in self.widgets(first_row, Gtk.MenuButton) if w.has_css_class("job-status-btn"))
+        interview_stage = next(b for b in self.widgets(status_btn.get_popover(), Gtk.Button) if b.get_label() == "Interview")
+        interview_stage.emit("clicked")
+        self.wait(lambda: jt.get_application(first_id).status == "Interview")
+        self.assertIsNone(self.window.get_visible_dialog())
+
+        gtk.set_property("gtk-enable-animations", True)
+        self.assertEqual(page.views.get_transition_type(), Gtk.StackTransitionType.CROSSFADE)
+        self.click(page.tabs, "Follow-Ups")
+        self.assertTrue(page.views.get_transition_running())
+        self.click(page.tabs, "Pipeline")
+        self.assertEqual(page.views.get_visible_child_name(), "pipeline")
+        self.wait(lambda: not page.views.get_transition_running())
+        gtk.set_property("gtk-enable-animations", False)
+
+        # Follow-Ups batch ghost triage
+        self.click(page.tabs, "Follow-Ups")
+        self.wait(lambda: page.mark_all_stale_btn.get_mapped())
+        self.assertTrue(page.mark_all_stale_btn.is_sensitive())
+        page.mark_all_stale_btn.emit("clicked")
+        self.respond("Mark Ghosted")
+        self.wait(lambda: page.summary_btns["active"].get_label() == "1 active")
+
+    def test_job_tracker_shows_duplicate_and_threshold_failures(self):
+        from gi.repository import Adw, Gtk
+        from ame_toolkit.core import jobtracker as jt
+
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+        jt.add_application("Acme", "Dev")
+        page.reload()
+        self.click(page, "+ Add Application")
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dialog = self.window.get_visible_dialog()
+        fields = {field.get_title(): field for field in self.widgets(dialog, Adw.EntryRow)}
+        fields["Company *"].set_text("Acme")
+        fields["Role *"].set_text("dev")
+        # In-memory duplicate check warns without opening SQLite per keystroke
+        with patch.object(jt, "find_duplicates", side_effect=AssertionError("should check in memory")):
+            self.wait(lambda: "Possible duplicate" in self.page_text(dialog))
+        dialog.force_close()
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.click(page.tabs, "Follow-Ups")
+        self.wait(lambda: page.applied_days_spin.get_mapped())
+        old = page.applied_days_spin.get_value()
+        with patch("ame_toolkit.settings.save", side_effect=OSError("read-only preferences")):
+            page.applied_days_spin.emit("change-value", Gtk.ScrollType.STEP_UP)
+        self.assertEqual(page.applied_days_spin.get_value(), old)
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        self.assertIn("Could not save thresholds", self.page_text(self.window.get_visible_dialog()))
+
+    def test_job_tracker_calendar_date_picker(self):
+        from datetime import date, timedelta
+        from gi.repository import GLib, Gtk
+        from ame_toolkit.core import jobtracker as jt
+        from ame_toolkit.jobs_ui import _DatePicker, _format_display_date
+
+        today = date.today()
+        self.window.navigate("Job Tracker")
+        self.wait(lambda: self.window.job is None)
+        page = self.window.pages["Job Tracker"]
+        page._today_override = today
+
+        # Open Add dialog and verify both date pickers exist (no manual YYYY-MM-DD entries)
+        page.open_add_dialog()
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dialog = self.window.get_visible_dialog()
+        pickers = list(self.widgets(dialog, _DatePicker))
+        self.assertEqual(len(pickers), 2)
+        applied_picker, followup_picker = pickers
+        self.assertEqual(applied_picker.get_iso(), today.isoformat())
+        self.assertIsNone(followup_picker.get_iso())
+        self.assertEqual(followup_picker._label.get_text(), "None")
+
+        # Open Follow-Up popover, select a specific day, verify stored ISO + readable label
+        followup_picker.popover.popup()
+        self.wait(lambda: followup_picker.popover.is_visible())
+        target_gdt = GLib.DateTime.new_local(2026, 12, 28, 0, 0, 0)
+        followup_picker.calendar.select_day(target_gdt)
+        followup_picker.calendar.emit("day-selected")
+        self.wait(lambda: not followup_picker.popover.is_visible())
+        self.assertEqual(followup_picker.get_iso(), "2026-12-28")
+        self.assertEqual(followup_picker._label.get_text(), _format_display_date("2026-12-28"))
+
+        # Click Today quick-select button
+        followup_picker.popover.popup()
+        self.wait(lambda: followup_picker.popover.is_visible())
+        followup_picker.today_btn.emit("clicked")
+        self.wait(lambda: not followup_picker.popover.is_visible())
+        self.assertEqual(followup_picker.get_iso(), today.isoformat())
+
+        # Click Clear button for optional Follow-Up date
+        followup_picker.popover.popup()
+        self.wait(lambda: followup_picker.popover.is_visible())
+        followup_picker.clear_btn.emit("clicked")
+        self.wait(lambda: not followup_picker.popover.is_visible())
+        self.assertIsNone(followup_picker.get_iso())
+        self.assertEqual(followup_picker._label.get_text(), "None")
+        dialog.force_close()
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+
+        # Detail dialog Follow-Up picker updates DB directly, clears cleanly, and Edit sees updated app
+        app = jt.add_application(
+            "Calendar Co", "QA",
+            platform="CustomBoard", work_setup="Hybrid-Flex", shift="Graveyard",
+            applied_at=today.isoformat(), follow_up_at="2026-12-29", today=today,
+        )
+        page.reload()
+        page.open_detail_dialog(app)
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        detail = self.window.get_visible_dialog()
+        detail_picker = next(self.widgets(detail, _DatePicker))
+        self.assertEqual(detail_picker.get_iso(), "2026-12-29")
+        detail_picker.clear_btn.emit("clicked")
+        self.assertIsNone(jt.get_application(app.id).follow_up_at)
+
+        # Clicking Edit after clearing Follow-Up keeps follow_up=None and preserves custom CLI values
+        self.click(detail, "Edit")
+        self.wait(lambda: self.window.get_visible_dialog() is not None and self.window.get_visible_dialog() is not detail)
+        edit_dlg = self.window.get_visible_dialog()
+        edit_pickers = list(self.widgets(edit_dlg, _DatePicker))
+        self.assertIsNone(edit_pickers[1].get_iso())
+        corrected = today - timedelta(days=3)
+        edit_pickers[0].popover.popup()
+        self.wait(lambda: edit_pickers[0].popover.is_visible())
+        edit_pickers[0].calendar.select_day(GLib.DateTime.new_local(corrected.year, corrected.month, corrected.day, 0, 0, 0))
+        self.wait(lambda: not edit_pickers[0].popover.is_visible())
+        self.click(edit_dlg, "Save")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        saved_app = jt.get_application(app.id)
+        self.assertIsNone(saved_app.follow_up_at)
+        self.assertEqual(saved_app.applied_at, corrected.isoformat())
+        self.assertEqual(saved_app.last_contact_at, corrected.isoformat())
+        self.assertEqual(saved_app.platform, "CustomBoard")
+        self.assertEqual(saved_app.work_setup, "Hybrid-Flex")
+        self.assertEqual(saved_app.shift, "Graveyard")
+
+        # Switching months/years in _DatePicker must not emit day-selected, close popover, or write to SQLite
+        page.open_detail_dialog(saved_app)
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        detail = self.window.get_visible_dialog()
+        detail_picker = next(self.widgets(detail, _DatePicker))
+        detail_picker.popover.popup()
+        self.wait(lambda: detail_picker.popover.is_visible())
+        nav_buttons = [b for b in self.widgets(detail_picker.calendar, Gtk.Button)
+                       if b.get_tooltip_text() in ("Previous Month", "Next Month", "Previous Year", "Next Year")]
+        self.assertEqual(len(nav_buttons), 4)
+        for btn in nav_buttons:
+            btn.emit("clicked")
+        self.assertTrue(detail_picker.popover.is_visible())
+        self.assertIsNone(detail_picker.get_iso())
+        self.assertIsNone(jt.get_application(saved_app.id).follow_up_at)
+        detail_picker.popover.popdown()
+        detail.force_close()
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+
+    def test_job_tracker_timeline_notes_multiline_resume_clear_and_applied_revert(self):
+        from gi.repository import Gtk
+        from ame_toolkit.core import jobtracker as jt
+
+        app = jt.add_application(
+            "Notes Co", "IT Support",
+            status="Screening",
+            resume_path="/tmp/cv-support.pdf",
+            resume_version="cv-support.pdf",
+            notes="Line 1\nLine 2\nLine 3",
+        )
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+        page.reload()
+
+        # Stats tab is lazy-rendered when entering on Pipeline
+        self.assertTrue(page._stats_dirty)
+        self.click(page.tabs, "Statistics")
+        self.assertFalse(page._stats_dirty)
+        self.assertEqual(page.stat_cards["total"].get_text(), "1")
+        self.click(page.tabs, "Pipeline")
+
+        # Detail dialog has Applied button to revert stage and inline timeline note input
+        page.open_detail_dialog(app)
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        detail = self.window.get_visible_dialog()
+        note_entry = next(e for e in self.widgets(detail, Gtk.Entry) if "timeline note" in (e.get_placeholder_text() or "").lower())
+        note_entry.set_text("Spoke with hiring manager")
+        self.click(detail, "Add")
+        self.wait(lambda: any(e.event_type == "note" and "hiring manager" in e.detail for e in jt.list_events(app.id)))
+        self.assertIn("Spoke with hiring manager", self.page_text(detail))
+
+        # Revert Screening -> Applied in 1 click
+        self.click(detail, "Applied")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.assertEqual(jt.get_application(app.id).status, "Applied")
+
+        # Edit dialog preserves multiline notes and Clear removes attached resume path
+        page.open_add_dialog(jt.get_application(app.id))
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        edit_dlg = self.window.get_visible_dialog()
+        text_view = next(self.widgets(edit_dlg, Gtk.TextView))
+        buf = text_view.get_buffer()
+        self.assertEqual(buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False), "Line 1\nLine 2\nLine 3")
+        buf.set_text("Updated line 1\nUpdated line 2")
+        clear_resume_btn = next(
+            b for b in self.widgets(edit_dlg, Gtk.Button)
+            if b.get_tooltip_text() == "Remove attached resume file"
+        )
+        clear_resume_btn.emit("clicked")
+        self.click(edit_dlg, "Save")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        updated = jt.get_application(app.id)
+        self.assertEqual(updated.notes, "Updated line 1\nUpdated line 2")
+        self.assertEqual(updated.resume_path, "")
+
+        # Closed filter pill exists and includes Withdrawn
+        jt.update_status(app.id, "Withdrawn")
+        page.reload()
+        page._filter_buttons["Closed"].emit("clicked")
+        self.wait(lambda: "Notes Co" in self.page_text(page.pipeline_list))
+        self.assertEqual(page.pipeline_list.get_model().get_n_items(), 1)

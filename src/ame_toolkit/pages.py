@@ -196,8 +196,6 @@ class Home(Page):
              lambda: window.navigate_tab("Documents", "compress")),
             ("Strip EXIF", "Remove metadata", "image-x-generic-symbolic", "images",
              lambda: window.navigate_tab("Images", "strip")),
-            ("Resize Images", "Scale dimensions", "image-x-generic-symbolic", "images",
-             lambda: (window.navigate_tab("Images", "convert"), window.pages["Images"].open_resize())),
             ("Video → Audio", "Extract MP3 or WAV", "audio-x-generic-symbolic", "media",
              lambda: window.navigate_tab("Media", "audio")),
             ("JSON / TOML", "Format & validate", "utilities-terminal-symbolic", "dev",
@@ -208,6 +206,8 @@ class Home(Page):
              lambda: window.navigate("File Inspector")),
             ("Quick Notes", "Tagged local notes", "document-edit-symbolic", "workspace",
              lambda: window.navigate("Quick Notes")),
+            ("Job Tracker", "Track applications", "x-office-address-book-symbolic", "jobs",
+             lambda: window.navigate("Job Tracker")),
         )
         for title, subtitle, icon, tone, cb in quick_actions:
             self.quick_grid.append(action_chip(title, icon, tone, cb, subtitle=subtitle))
