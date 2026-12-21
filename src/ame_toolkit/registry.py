@@ -98,6 +98,12 @@ TOOLS: tuple[ToolSpec, ...] = (
         tone="inspector",
     ),
     ToolSpec(
+        "Workflows", "Workflows", "Save and run multi-step local workflows",
+        "Workspace & System", "system-run", None,
+        ("workflow", "preset", "resume", "photos", "schoolwork", "project", "gaming", "batch", "smart"),
+        tone="dev",
+    ),
+    ToolSpec(
         "Quick Notes", "Quick Notes", "Save local notes with #tags",
         "Workspace & System", "document-edit", "8",
         ("notes", "tag", "markdown", "export", "prompt", "idea", "job"),
@@ -158,6 +164,7 @@ SUB_TOOLS: tuple[SubToolSpec, ...] = (
     SubToolSpec("sub:docs:images", "Images → PDF", "Combine PNG, JPEG, or WebP into a PDF", "Documents", "images", "x-office-document", ("images", "photos", "pdf", "combine"), "docs"),
     SubToolSpec("sub:docs:extract", "Extract Text", "Read embedded text from a PDF", "Documents", "extract", "text-x-generic", ("pdf", "text", "copy", "pdftotext"), "docs"),
     SubToolSpec("sub:images:strip", "Strip Metadata", "Remove camera and GPS metadata from photos", "Images", "strip", "image-x-generic", ("exif", "metadata", "privacy", "photo", "clean"), "images"),
+    SubToolSpec("sub:images:target", "Compress to Target Size", "Hit 500 KB, 1 MB, 2 MB, 5 MB, 10 MB or custom limit", "Images", "target", "image-x-generic", ("target", "size", "compress", "kb", "mb", "jpeg", "webp"), "images"),
     SubToolSpec("sub:images:frames", "Extract Frames", "Preview and export video frames", "Images", "frames", "image-x-generic", ("video", "frames", "ffmpeg", "png", "jpg", "webp"), "images"),
     SubToolSpec("sub:images:convert", "Convert Images", "Convert or resize PNG, JPEG, or WebP", "Images", "convert", "image-x-generic", ("convert", "png", "jpg", "jpeg", "webp"), "images"),
     SubToolSpec("sub:images:resize", "Resize Images", "Change dimensions in Convert Images", "Images", "convert", "image-x-generic", ("resize", "scale", "dimensions"), "images"),

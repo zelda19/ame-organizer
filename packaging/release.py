@@ -54,7 +54,8 @@ def source_archive():
 
 def arch_recipe(archive):
     template = (ROOT / "packaging/arch/PKGBUILD").read_text()
-    recipe = re.sub(r"^sha256sums=.*$", f"sha256sums=('{digest(archive)}')", template, flags=re.M)
+    recipe = re.sub(r"^pkgver=.*$", f"pkgver={VERSION}", template, flags=re.M)
+    recipe = re.sub(r"^sha256sums=.*$", f"sha256sums=('{digest(archive)}')", recipe, flags=re.M)
     (ARCH / "PKGBUILD").write_text(recipe)
     with (ARCH / ".SRCINFO").open("w") as stream:
         subprocess.run(["makepkg", "--printsrcinfo"], cwd=ARCH, stdout=stream, check=True)

@@ -24,6 +24,7 @@ from .media_ui import _merge_unique, _move_item, _pick_file, _pick_files, _save_
 from .widgets import (
     Page,
     actions,
+    animate_reveal,
     attach_file_drop,
     button,
     clear,
@@ -58,8 +59,8 @@ class Archives(Page):
 
         self.views = Gtk.Stack(
             vhomogeneous=False,
-            transition_duration=140,
-            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=170,
+            transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
         )
         self.body.append(tab_switcher(self.views))
         self.body.append(self.views)
@@ -177,7 +178,7 @@ class Archives(Page):
         def done(result):
             target, count = result
             self.window.toast(f"Extracted {count} file(s).")
-            self._extract_result.append(result_card(
+            self._extract_result.append(animate_reveal(result_card(
                 self.window, target, title=f"Extracted {count} file(s)",
                 next_steps=(
                     ("Inspect Storage", lambda p=target: (
@@ -186,7 +187,7 @@ class Archives(Page):
                     )),
                     ("Organize", lambda p=target: self.window._open_folder_in("Organizer", p)),
                 ),
-            ))
+            )))
 
         self.window.work(
             "Extracting archive",
@@ -269,13 +270,13 @@ class Archives(Page):
 
             def done(path: Path):
                 self.window.toast(f"Created {path.name}.")
-                self._create_result.append(result_card(
+                self._create_result.append(animate_reveal(result_card(
                     self.window, path, title="Saved archive",
                     next_steps=(("Hash", lambda p=path: (
                         self.window.navigate_tab("Dev Tools", "hash"),
                         self.window.pages["Dev Tools"].load_hash_file(p),
                     )),),
-                ))
+                )))
 
             self.window.work(
                 "Creating archive",
@@ -300,8 +301,8 @@ class FileInspector(Page):
 
         self.views = Gtk.Stack(
             vhomogeneous=False,
-            transition_duration=140,
-            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=170,
+            transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
         )
         self.body.append(tab_switcher(self.views))
         self.body.append(self.views)
@@ -432,8 +433,8 @@ class Media(Page):
 
         self.views = Gtk.Stack(
             vhomogeneous=False,
-            transition_duration=140,
-            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=170,
+            transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
         )
         self.body.append(tab_switcher(self.views))
         self.body.append(self.views)
@@ -481,13 +482,13 @@ class Media(Page):
 
             def done(path: Path):
                 self.window.toast(f"Extracted audio to {path.name}.")
-                self.results.append(result_card(
+                self.results.append(animate_reveal(result_card(
                     self.window, path, title="Saved audio",
                     next_steps=(("Hash", lambda p=path: (
                         self.window.navigate_tab("Dev Tools", "hash"),
                         self.window.pages["Dev Tools"].load_hash_file(p),
                     )),),
-                ))
+                )))
 
             self.window.work("Extracting audio", lambda job: extract_audio(src, output, fmt=fmt, job=job), done)
 
@@ -526,14 +527,14 @@ class Media(Page):
                 path, before, after = result
                 summary = f"{format_size(before)} → {format_size(after)}"
                 self.window.toast(f"Compressed video ({summary}).")
-                self.results.append(result_card(
+                self.results.append(animate_reveal(result_card(
                     self.window, path, title="Saved video",
                     before_bytes=before, after_bytes=after,
                     next_steps=(("Hash", lambda p=path: (
                         self.window.navigate_tab("Dev Tools", "hash"),
                         self.window.pages["Dev Tools"].load_hash_file(p),
                     )),),
-                ))
+                )))
 
             self.window.work(
                 "Compressing video",
@@ -575,13 +576,13 @@ class Media(Page):
 
             def done(path: Path):
                 self.window.toast(f"Exported GIF to {path.name}.")
-                self.results.append(result_card(
+                self.results.append(animate_reveal(result_card(
                     self.window, path, title="Saved GIF",
                     next_steps=(("Hash", lambda p=path: (
                         self.window.navigate_tab("Dev Tools", "hash"),
                         self.window.pages["Dev Tools"].load_hash_file(p),
                     )),),
-                ))
+                )))
 
             self.window.work(
                 "Exporting GIF",

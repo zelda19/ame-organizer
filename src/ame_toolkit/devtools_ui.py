@@ -62,8 +62,8 @@ class DevTools(Page):
         )
         self.views = Gtk.Stack(
             vhomogeneous=False,
-            transition_duration=140,
-            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=170,
+            transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
         )
         self.body.append(tab_switcher(self.views))
         self.body.append(self.views)

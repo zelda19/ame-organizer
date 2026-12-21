@@ -449,7 +449,7 @@ class WindowTests(TemporaryHome):
         self.window.navigate("Home")
         self.wait(lambda: self.window.job is None)
         self.assertNotIn("All Tools", self.window.pages)
-        self.assertEqual(set(self.window.rows.keys()), {"Home", "Recent Files", "Activity", "Settings"})
+        self.assertEqual(set(self.window.rows.keys()), {"Home", "Workflows", "Recent Files", "Activity", "Settings"})
         self.assertEqual(set(self.window.tool_group_rows.keys()),
                          {"Organizer", "Archives", "Documents", "Images", "Media",
                           "Dev Tools", "File Inspector", "Quick Notes", "Services"})
@@ -507,11 +507,10 @@ class WindowTests(TemporaryHome):
         provider.load_from_path(str(Path(ame_toolkit.__file__).with_name("style.css")))
         self.assertEqual(errors, [])
 
-        self.assertEqual(self.window.stack.get_transition_type(), Gtk.StackTransitionType.CROSSFADE)
-        self.assertEqual(self.window.stack.get_transition_duration(), 140)
+        self.assertEqual(self.window.stack.get_transition_type(), Gtk.StackTransitionType.NONE)
         storage_views = self.window.pages["Storage"].views
-        self.assertEqual(storage_views.get_transition_type(), Gtk.StackTransitionType.CROSSFADE)
-        self.assertEqual(storage_views.get_transition_duration(), 140)
+        self.assertEqual(storage_views.get_transition_type(), Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self.assertEqual(storage_views.get_transition_duration(), 170)
 
         self.window.activate_action("win.page5", None)
         self.assertEqual(self.window.stack.get_visible_child_name(), "Backup")
@@ -537,7 +536,7 @@ class WindowTests(TemporaryHome):
             "Archives": ["Inspect & Extract", "Create"],
             "Documents": ["Merge", "Compress", "Images → PDF", "Extract text",
                           "Office", "Split & Rotate", "PDF → Images", "Protect"],
-            "Images": ["Extract Frames", "Convert Images", "Strip Metadata"],
+            "Images": ["Extract Frames", "Convert Images", "Target Size", "Strip Metadata"],
             "Media": ["Extract Audio", "Trim & Compress", "Video → GIF"],
             "Dev Tools": ["Hash", "Format", "Encode", "Diff", "Generate", "CSV", "Regex", "Text"],
             "File Inspector": ["Magic Bytes", "Verify SHA256SUMS"],
@@ -1284,3 +1283,269 @@ class WindowTests(TemporaryHome):
         self.click(self.window.get_visible_dialog(), "Cancel")
         self.wait(lambda: self.window.get_visible_dialog() is None)
         self.assertFalse((self.home / "wide gap_frames").exists())
+
+    def test_workflows_home_palette_and_narrow_themes(self):
+        from gi.repository import Gtk
+
+        home = self.window.pages["Home"]
+        home.refresh_workflows()
+        self.wait(lambda: self.window.job is None)
+        labels = [lbl.get_label() for lbl in self.widgets(home.workflows_grid, Gtk.Label)]
+        self.assertIn("Prepare Resume", labels)
+        self.assertIn("Share Project", labels)
+
+        from gi.repository import Gdk
+        from ame_toolkit.core.workflows import BUILTIN_WORKFLOWS, symbolic_icon
+
+        theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+        for wf in BUILTIN_WORKFLOWS:
+            self.assertFalse(wf.icon.endswith("-symbolic"), wf.icon)
+            self.assertTrue(theme.has_icon(symbolic_icon(wf.icon)), symbolic_icon(wf.icon))
+
+        self.window.open_palette()
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dialog = self.window.get_visible_dialog()
+        search = next(self.widgets(dialog, Gtk.SearchEntry))
+        search.set_text("gaming clip")
+        self.wait(lambda: any(row.get_name() == "workflow:prepare-gaming-clip"
+                              for row in self.widgets(dialog, Gtk.ListBoxRow)))
+        search.emit("activate")
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Workflows")
+
+        page = self.window.pages["Workflows"]
+        for appearance in ("dark", "light"):
+            if self.window.has_css_class("theme-dark") != (appearance == "dark"):
+                self.window.toggle_theme()
+            self.window.set_default_size(360, 680)
+            self.wait(lambda: self.window.split.get_collapsed())
+            self.assertEqual(self.window.stack.get_visible_child_name(), "Workflows")
+            self.assertTrue(page.is_visible())
+
+    def test_target_size_compression_ui_and_batch_retry(self):
+        from gi.repository import Gtk
+        from ame_toolkit.core.jobs import BatchFailure, BatchResult
+
+        self.window.navigate_tab("Documents", "compress")
+        docs = self.window.pages["Documents"]
+        docs._compress_mode_row.set_selected(1)
+        self.wait(lambda: docs._pdf_target_row.get_visible())
+        docs._pdf_target_row.set_selected(5)  # Custom
+        self.wait(lambda: docs._pdf_custom_val.get_visible())
+
+        self.window.navigate_tab("Images", "target")
+        images = self.window.pages["Images"]
+        self.wait(lambda: images._img_target_row.get_visible())
+        images._img_target_row.set_selected(5)  # Custom
+        self.wait(lambda: images._img_custom_val.get_visible())
+
+        retried = []
+        failed_src = self.home / "bad.jpg"
+        failed_src.write_bytes(b"bad")
+        ok_out = self.home / "ok.jpg"
+        ok_out.write_bytes(b"ok")
+        batch = BatchResult(
+            succeeded=((self.home / "good.jpg", (ok_out, 200, 100, False)),),
+            failed=(BatchFailure(source=failed_src, error="unreadable image"),),
+        )
+        images._show_batch_results(
+            "Compressed",
+            batch,
+            retry_callback=lambda fs: retried.extend(fs),
+            target_bytes=50,
+        )
+        texts = [lbl.get_label() for lbl in self.widgets(images.results, Gtk.Label)]
+        self.assertTrue(any("could not be reached" in t for t in texts))
+        self.click(images.results, "Retry failed items")
+        self.assertEqual(retried, [failed_src])
+
+    def test_motion_springs_spatial_stacks_and_instant_shortcuts(self):
+        from gi.repository import Adw, Gtk
+        from ame_toolkit.widgets import animate_progress, animate_reveal
+
+        gtk_settings = Gtk.Settings.get_default()
+        orig_anim = bool(gtk_settings.get_property("gtk-enable-animations"))
+        try:
+            for enabled in (True, False):
+                gtk_settings.set_property("gtk-enable-animations", enabled)
+                card = Gtk.Label(label="Preview")
+                revealer = animate_reveal(card)
+                self.assertIsInstance(revealer, Gtk.Revealer)
+                if not enabled:
+                    self.assertTrue(revealer.get_reveal_child())
+                    self.assertEqual(card.get_opacity(), 1.0)
+                else:
+                    self.assertEqual(revealer.get_transition_type(), Gtk.RevealerTransitionType.SLIDE_DOWN)
+                    self.assertEqual(revealer.get_transition_duration(), 180)
+                    # Clear any pending idle/spring cleanly before next iteration
+                    if getattr(revealer, "_reveal_spring", None) is not None:
+                        revealer._reveal_spring.skip()
+
+                bar = Gtk.ProgressBar(fraction=0.1)
+                first = animate_progress(bar, 0.8)
+                second = animate_progress(bar, 0.35)
+                if enabled:
+                    self.assertIsInstance(first, Adw.SpringAnimation)
+                    self.assertIsInstance(second, Adw.SpringAnimation)
+                    active = getattr(bar, "_progress_spring", None)
+                    if active is not None:
+                        self.assertIs(active, second)
+                        second.skip()
+                    else:
+                        self.assertAlmostEqual(bar.get_fraction(), 0.35, places=3)
+                else:
+                    self.assertIsNone(first)
+                    self.assertIsNone(second)
+                    self.assertAlmostEqual(bar.get_fraction(), 0.35, places=3)
+                self.assertIsNone(getattr(bar, "_progress_spring", None))
+        finally:
+            gtk_settings.set_property("gtk-enable-animations", orig_anim)
+
+        for name in ("Documents", "Images", "Archives", "Media", "Dev Tools", "File Inspector", "Storage"):
+            page = self.window.pages[name]
+            self.assertEqual(page.views.get_transition_type(), Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+            self.assertEqual(page.views.get_transition_duration(), 170)
+
+        self.window.activate_action("win.page2", None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Organizer")
+        self.assertEqual(self.window.stack.get_transition_type(), Gtk.StackTransitionType.NONE)
+        self.assertEqual(self.window.stack.get_transition_duration(), 0)
+        self.assertFalse(self.window.stack.get_transition_running())
+        self.wait(lambda: self.window.job is None)
+
+        self.window.activate_action("win.home_back", None)
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Home")
+        self.assertEqual(self.window.stack.get_transition_type(), Gtk.StackTransitionType.NONE)
+        self.assertEqual(self.window.stack.get_transition_duration(), 0)
+        self.assertFalse(self.window.stack.get_transition_running())
+
+    def test_animate_progress_interrupts_smoothly_without_snapping(self):
+        from unittest.mock import MagicMock
+        from gi.repository import Gtk
+        from ame_toolkit.widgets import animate_progress
+
+        gtk_settings = Gtk.Settings.get_default()
+        orig_anim = bool(gtk_settings.get_property("gtk-enable-animations"))
+        try:
+            gtk_settings.set_property("gtk-enable-animations", True)
+            bar = Gtk.ProgressBar(fraction=0.25)
+            fake_prev = MagicMock()
+            fake_prev.get_velocity.return_value = 1.75
+            bar._progress_spring = fake_prev
+
+            next_spring = animate_progress(bar, 0.8)
+            fake_prev.get_velocity.assert_called_once()
+            fake_prev.pause.assert_called_once()
+            fake_prev.skip.assert_not_called()
+            self.assertIsNotNone(next_spring)
+            self.assertAlmostEqual(next_spring.get_value_from(), 0.25, places=3)
+            self.assertAlmostEqual(next_spring.get_value_to(), 0.8, places=3)
+            self.assertAlmostEqual(next_spring.get_initial_velocity(), 1.75, places=3)
+            self.assertAlmostEqual(bar.get_fraction(), 0.8, places=3)
+        finally:
+            gtk_settings.set_property("gtk-enable-animations", orig_anim)
+
+    def test_opaque_pages_stable_stack_and_skip_redundant_rebuilds(self):
+        from unittest.mock import patch
+        from gi.repository import Gtk
+
+        home = self.window.pages["Home"]
+        self.assertTrue(home.has_css_class("wb-page"))
+        self.assertTrue(self.window.stack.get_hhomogeneous())
+        self.assertTrue(self.window.stack.get_vhomogeneous())
+
+        self.window.navigate("Workflows")
+        wf_page = self.window.pages["Workflows"]
+        self.assertTrue(wf_page.has_css_class("wb-page"))
+        self.wait(lambda: self.window.job is None)
+
+        with patch.object(wf_page, "_render_workflow_list") as render_list, \
+                patch.object(wf_page, "_render_editor") as render_editor:
+            wf_page.enter()
+            render_list.assert_not_called()
+            render_editor.assert_not_called()
+
+        home.refresh_workflows()
+        first_chip = home.workflows_grid.get_first_child()
+        home.refresh_workflows()
+        self.assertIs(home.workflows_grid.get_first_child(), first_chip)
+
+        home.set_drives(self.window.drives)
+        with patch.object(home, "set_drives") as set_drives:
+            home.enter()
+            set_drives.assert_not_called()
+        self.wait(lambda: self.window.job is None)
+
+        self.window.navigate("Home", instant=True)
+        self.wait(lambda: self.window.job is None)
+        with patch.object(self.window, "_animations_active", return_value=True), \
+                patch.object(self.window.stack, "set_visible_child_full", wraps=self.window.stack.set_visible_child_full) as switch:
+            self.window.navigate("Workflows")
+            switch.assert_called_once_with("Workflows", Gtk.StackTransitionType.CROSSFADE)
+            self.assertEqual(self.window.stack.get_transition_duration(), 90)
+            self.wait(lambda: self.window.job is None)
+
+    def test_corrupt_workflows_json_resilient_on_home_and_palette(self):
+        from gi.repository import Gtk
+        from ame_toolkit.core.workflows import workflows_file
+
+        cfg = workflows_file()
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text("{not valid json", encoding="utf-8")
+
+        home = self.window.pages["Home"]
+        home.refresh_workflows()
+        self.assertIsNone(home.workflows_grid.get_first_child())
+
+        self.window.activate_action("win.palette", None)
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        dialog = self.window.get_visible_dialog()
+        listbox = next(self.widgets(dialog, Gtk.ListBox))
+        self.assertIsNotNone(listbox.get_row_at_index(0))
+        dialog.force_close()
+        self.wait(lambda: self.window.get_visible_dialog() is None)
+
+    def test_images_batch_results_passes_all_outputs_to_pdf_action(self):
+        from ame_toolkit.core.jobs import BatchResult
+
+        src1 = self.home / "one.jpg"
+        src2 = self.home / "two.jpg"
+        out1 = self.home / "one-out.jpg"
+        out2 = self.home / "two-out.jpg"
+        for p in (src1, src2, out1, out2):
+            p.write_bytes(b"img")
+
+        self.window.navigate("Images")
+        self.wait(lambda: self.window.job is None)
+        img_page = self.window.pages["Images"]
+        batch = BatchResult(
+            succeeded=((src1, (out1, 100, 50, True)), (src2, (out2, 100, 50, True))),
+            failed=(),
+        )
+        img_page._show_batch_results("Compressed", batch, include_strip=False)
+        self.click(img_page.results, "Images → PDF →")
+        self.wait(lambda: self.window.job is None)
+        docs = self.window.pages["Documents"]
+        self.assertEqual(docs._image_sources, (out1, out2))
+
+    def test_workflow_preview_and_crud_ui(self):
+        from ame_toolkit.core import workflows
+
+        src = self.home / "cv.docx"
+        src.write_bytes(b"docx")
+        self.window.navigate("Workflows")
+        self.wait(lambda: self.window.job is None)
+        wf_page = self.window.pages["Workflows"]
+        wf_page.select_workflow("prepare-resume")
+        wf_page._set_inputs((src,))
+        wf_page._run_preview()
+        preview_text = self.page_text(wf_page._preview_box)
+        self.assertIn("Intermediate:", preview_text)
+        self.assertIn("not saved to output folder", preview_text)
+
+        dup = workflows.duplicate_workflow("prepare-resume", "Resume Copy")
+        wf_page._reload_workflows(keep_selection=False, preferred_id=dup.id)
+        self.assertEqual(wf_page._selected_id, dup.id)
+        workflows.delete_workflow(dup.id)
+        wf_page._reload_workflows(keep_selection=False)
+        self.assertNotIn(dup.id, {w.id for w in wf_page._workflows})

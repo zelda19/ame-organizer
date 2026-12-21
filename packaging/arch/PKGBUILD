@@ -1,5 +1,5 @@
 pkgname=ame-toolkit
-pkgver=2.0.2
+pkgver=2.1.0
 pkgrel=1
 pkgdesc="Native file, backup and project tools for Linux"
 arch=('any')
@@ -25,7 +25,7 @@ optdepends=(
 makedepends=('python-build' 'python-setuptools' 'python-wheel' 'python-installer')
 checkdepends=('desktop-file-utils' 'appstream')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('7ea49ef91ca4c17773b09237ba1d4796db5280765054b2f36438dbbddb3e20d8')
+sha256sums=('ea73569e3177c62266e229436f8e0e5bf989d5cc472eef66989354bfd3eceaf7')
 
 build() {
     cd "$pkgname-$pkgver"

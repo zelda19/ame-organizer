@@ -127,8 +127,8 @@ class Window(Adw.ApplicationWindow):
         self._style_manager = Adw.StyleManager.get_default()
         self._style_handler = self._style_manager.connect("notify::dark", lambda *_: self._sync_theme_classes())
         self.apply_appearance()
-        self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=False, transition_duration=140,
-                               transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.stack = Gtk.Stack(hexpand=True, vexpand=True, hhomogeneous=True, vhomogeneous=True,
+                               transition_duration=90, transition_type=Gtk.StackTransitionType.NONE)
         self.split = Adw.OverlaySplitView(min_sidebar_width=202, max_sidebar_width=246,
                                           sidebar_width_fraction=0.23)
         self.overlay = Adw.ToastOverlay(child=self.split)
@@ -247,6 +247,7 @@ class Window(Adw.ApplicationWindow):
             "Media": make_factory("workbench_ui", "Media"),
             "Dev Tools": make_factory("devtools_ui", "DevTools"),
             "File Inspector": make_factory("workbench_ui", "FileInspector"),
+            "Workflows": make_factory("workflows_ui", "Workflows"),
             "Quick Notes": make_factory("workspace", "Notes"),
             "Projects": make_factory("workspace", "Projects"),
             "Services": make_factory("monitor", "Services"),
@@ -284,7 +285,11 @@ class Window(Adw.ApplicationWindow):
                 index = {"d": 10, "r": 11, "comma": 12}.get(key, key)
                 self.shortcut(f"page{index}", f"<Control>{key}", lambda n=name: self.navigate(n, instant=True))
 
-        for name, icon, key in (("Home", "go-home", "1"), ("Recent Files", "document-open-recent", "3")):
+        for name, icon, key in (
+            ("Home", "go-home", "1"),
+            ("Workflows", "system-run", None),
+            ("Recent Files", "document-open-recent", "3"),
+        ):
             item = make_nav_row(name, icon, key)
             self.nav.append(item)
             self.rows[name] = item
@@ -314,7 +319,7 @@ class Window(Adw.ApplicationWindow):
 
         self.nav.connect("row-activated", lambda _, item: self.navigate(item.get_name()))
         self.tools_nav.connect("row-activated", lambda _, item: self.navigate(item.get_name()))
-        self.shortcut("home_back", "<Alt>Left", lambda: self.navigate("Home"))
+        self.shortcut("home_back", "<Alt>Left", lambda: self.navigate("Home", instant=True))
         self.shortcut("open_file", "<Control>o", self.open_file_dialog)
         self.shortcut("palette", "<Control>k", self.open_palette)
         self.shortcut("sidebar", "F9", self.toggle_sidebar)
@@ -684,8 +689,8 @@ class Window(Adw.ApplicationWindow):
         dialog.set_child(view)
         dialog.present(self)
 
-    def navigate_tab(self, name: str, tab: str):
-        self.navigate(name)
+    def navigate_tab(self, name: str, tab: str, *, instant: bool = False):
+        self.navigate(name, instant=instant)
         page = self.pages.get(name)
         if page is not None and hasattr(page, "views"):
             page.views.set_visible_child_full(tab, Gtk.StackTransitionType.NONE)
@@ -744,6 +749,12 @@ class Window(Adw.ApplicationWindow):
         def launch(target_id):
             if not target_id:
                 return
+            if target_id.startswith("workflow:"):
+                wf_id = target_id.split(":", 1)[1]
+                dialog.force_close()
+                self.navigate("Workflows", instant=True)
+                self.pages["Workflows"].select_workflow(wf_id)
+                return
             target = self._resolve_launch(target_id)
             if not target:
                 return
@@ -751,16 +762,16 @@ class Window(Adw.ApplicationWindow):
             self.record_recent_tool(target_id)
             page_id, tab_name = target
             if target_id in ("sub:images:convert", "sub:images:resize"):
-                self.navigate(page_id)
+                self.navigate(page_id, instant=True)
                 images = self.pages[page_id]
                 if target_id == "sub:images:convert":
                     images.open_convert()
                 else:
                     images.open_resize()
             elif tab_name:
-                self.navigate_tab(page_id, tab_name)
+                self.navigate_tab(page_id, tab_name, instant=True)
             else:
-                self.navigate(page_id)
+                self.navigate(page_id, instant=True)
 
         def make_row(spec, *, recent=False):
             subtitle = spec.subtitle
@@ -778,9 +789,12 @@ class Window(Adw.ApplicationWindow):
             return item
 
         def populate(*_):
+            from .core.workflows import list_workflows, symbolic_icon
+
             while child := results.get_first_child():
                 results.remove(child)
             query = search.get_text().strip()
+            terms = query.casefold().split()
             seen = set()
             if not query and self.settings.recent_tools:
                 for rid in self.settings.recent_tools:
@@ -792,6 +806,20 @@ class Window(Adw.ApplicationWindow):
             for spec in matches:
                 if spec.id not in seen:
                     results.append(make_row(spec))
+            try:
+                workflows = list_workflows()
+            except (OSError, ValueError):
+                workflows = ()
+            for wf in workflows:
+                haystack = " ".join((wf.name, wf.description, *(s.op for s in wf.steps))).casefold()
+                if not terms or all(term in haystack for term in terms):
+                    item = Adw.ActionRow(use_markup=False, activatable=True)
+                    item.set_title(wf.name)
+                    kind = "Built-in workflow" if wf.builtin else "Saved workflow"
+                    item.set_subtitle(f"{kind}  ·  {wf.description}")
+                    item.set_name(f"workflow:{wf.id}")
+                    item.add_prefix(Gtk.Image(icon_name=symbolic_icon(wf.icon), css_classes=["accent"]))
+                    results.append(item)
             if first := results.get_row_at_index(0):
                 results.select_row(first)
 
@@ -827,9 +855,18 @@ class Window(Adw.ApplicationWindow):
         dialog.present(self)
         search.grab_focus()
 
+    def _animations_active(self) -> bool:
+        if os.getenv("AME_TEST_GUI") == "1":
+            return False
+        gtk_settings = Gtk.Settings.get_default()
+        if gtk_settings is None:
+            return False
+        return bool(gtk_settings.get_property("gtk-enable-animations"))
+
     def navigate(self, name, *, instant=False):
         if self.job or self.get_visible_dialog():
             return
+        previous = self.stack.get_visible_child_name()
         self.nav.unselect_all()
         self.tools_nav.unselect_all()
         self.footer.unselect_all()
@@ -840,10 +877,12 @@ class Window(Adw.ApplicationWindow):
         self.back_btn.set_visible(name not in self.primary_ids)
         self.header.set_label("WORKBENCH" if name == "Home" else name)
         page = self.pages[name]
-        if instant:
+        if instant or previous is None or previous == name or not self._animations_active():
+            self.stack.set_transition_duration(0)
             self.stack.set_visible_child_full(name, Gtk.StackTransitionType.NONE)
         else:
-            self.stack.set_visible_child_name(name)
+            self.stack.set_transition_duration(90)
+            self.stack.set_visible_child_full(name, Gtk.StackTransitionType.CROSSFADE)
         if self.split.get_collapsed():
             self.split.set_show_sidebar(False)
         page.enter()
@@ -925,9 +964,13 @@ class Window(Adw.ApplicationWindow):
         def progress(count, total, path):
             nonlocal last
             now = monotonic()
-            if now - last >= 0.1:
+            if now - last >= 0.1 or count == 0:
                 last = now
-                status = f"{count + 1} of {total}" if total else f"{count + 1} scanned"
+                if total:
+                    name = f" · {path.name}" if path and path.name else ""
+                    status = f"{count + 1} / {total}{name}"
+                else:
+                    status = f"{count + 1} scanned"
                 GLib.idle_add(update, f"{title} · {status}")
 
         def complete(value, problem):

@@ -15,6 +15,106 @@ def copy_text(window, text: str, message: str = "Copied to clipboard."):
     window.toast(message)
 
 
+def animations_enabled() -> bool:
+    settings = Gtk.Settings.get_default()
+    if settings is None:
+        return False
+    return bool(settings.get_property("gtk-enable-animations"))
+
+
+def animate_reveal(widget: Gtk.Widget) -> Gtk.Revealer:
+    revealer = Gtk.Revealer(
+        transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+        transition_duration=180 if animations_enabled() else 0,
+        child=widget,
+    )
+    if not animations_enabled():
+        widget.set_opacity(1.0)
+        revealer.set_reveal_child(True)
+        return revealer
+
+    widget.set_opacity(0.0)
+    revealer.set_reveal_child(False)
+    target = Adw.CallbackAnimationTarget.new(lambda value: widget.set_opacity(max(0.0, min(1.0, value))))
+    spring = Adw.SpringAnimation.new(
+        widget, 0.0, 1.0, Adw.SpringParams.new(1.0, 1.0, 420.0), target,
+    )
+    revealer._reveal_spring = spring
+
+    def finish(*_):
+        widget.set_opacity(1.0)
+        if getattr(revealer, "_reveal_spring", None) is spring:
+            revealer._reveal_spring = None
+
+    def cleanup(*_):
+        if getattr(revealer, "_reveal_spring", None) is spring:
+            revealer._reveal_spring = None
+            spring.pause()
+
+    spring.connect("done", finish)
+    revealer.connect("unmap", cleanup)
+    revealer.connect("destroy", cleanup)
+
+    def start():
+        if revealer.get_parent() is None:
+            if getattr(revealer, "_reveal_spring", None) is spring:
+                revealer._reveal_spring = None
+            return False
+        revealer.set_reveal_child(True)
+        spring.play()
+        return False
+
+    GLib.idle_add(start)
+    return revealer
+
+
+def animate_progress(bar: Gtk.ProgressBar, target_fraction: float) -> Adw.SpringAnimation | None:
+    target_val = min(max(float(target_fraction), 0.0), 1.0)
+    previous = getattr(bar, "_progress_spring", None)
+    initial_velocity = 0.0
+    if previous is not None:
+        initial_velocity = previous.get_velocity()
+        bar._progress_spring = None
+        previous.pause()
+
+    if not animations_enabled():
+        bar.set_fraction(target_val)
+        return None
+
+    start_val = bar.get_fraction()
+    if abs(target_val - start_val) < 0.001 and abs(initial_velocity) < 0.001:
+        bar.set_fraction(target_val)
+        return None
+
+    target = Adw.CallbackAnimationTarget.new(
+        lambda value: bar.set_fraction(min(max(value, 0.0), 1.0))
+    )
+    spring = Adw.SpringAnimation.new(
+        bar, start_val, target_val, Adw.SpringParams.new(1.0, 1.0, 420.0), target,
+    )
+    spring.set_initial_velocity(initial_velocity)
+    bar._progress_spring = spring
+
+    def finish(*_):
+        if getattr(bar, "_progress_spring", None) is spring:
+            bar._progress_spring = None
+            bar.set_fraction(target_val)
+
+    spring.connect("done", finish)
+    if not getattr(bar, "_progress_cleanup_connected", False):
+        bar._progress_cleanup_connected = True
+        bar.connect("unmap", lambda w: (
+            (s := getattr(w, "_progress_spring", None)) is not None
+            and (setattr(w, "_progress_spring", None) or s.pause())
+        ))
+        bar.connect("destroy", lambda w: (
+            (s := getattr(w, "_progress_spring", None)) is not None
+            and (setattr(w, "_progress_spring", None) or s.pause())
+        ))
+    spring.play()
+    return spring
+
+
 def open_path(window, path: Path):
     launcher = Gtk.FileLauncher(file=Gio.File.new_for_path(str(path)))
 
@@ -374,7 +474,8 @@ def drive_status(drive):
     return None, None
 
 
-def drive_card(drive, *, compact=False, buttons=()):
+def drive_card(drive, *, compact=False, buttons=(), previous_fraction: float | None = None,
+               animate_initial: bool = True):
     from .core.inspect import format_size
 
     box = inset(Gtk.Box(spacing=14), 14 if compact else 18)
@@ -405,10 +506,21 @@ def drive_card(drive, *, compact=False, buttons=()):
         fraction = min(max(drive.used / drive.total, 0.0), 1.0)
         summary = f"{format_size(drive.available)} free of {format_size(drive.total)}"
         header.append(label(summary, "caption", "capacity"))
-        bar = Gtk.ProgressBar(fraction=fraction, css_classes=["drive-meter"])
+        bar = Gtk.ProgressBar(css_classes=["drive-meter"])
         if drive.warning in ("low", "critical"):
             bar.add_css_class(drive.warning)
         bar.update_property([Gtk.AccessibleProperty.LABEL], [f"{drive.name} storage usage"])
+        if previous_fraction is None:
+            if animate_initial:
+                bar.set_fraction(0.0)
+                animate_progress(bar, fraction)
+            else:
+                bar.set_fraction(fraction)
+        elif abs(fraction - previous_fraction) >= 0.001:
+            bar.set_fraction(previous_fraction)
+            animate_progress(bar, fraction)
+        else:
+            bar.set_fraction(fraction)
         content.append(bar)
         footer = Gtk.Box(spacing=8)
         detail = details if compact else label(f"{format_size(drive.used)} used", "hint", "caption")
@@ -551,6 +663,7 @@ def empty_external_card(compact=False):
 class Page(Gtk.ScrolledWindow):
     def __init__(self, window):
         super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.add_css_class("wb-page")
         self.window = window
         self.body = inset(vertical(20), 20)
         self.body.set_margin_start(24)

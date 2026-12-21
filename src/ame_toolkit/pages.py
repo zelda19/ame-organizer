@@ -14,6 +14,7 @@ from .widgets import (
     Page,
     action_chip,
     actions,
+    animate_progress,
     attach_file_drop,
     button,
     clear,
@@ -57,6 +58,9 @@ class Home(Page):
         self.body.set_margin_top(16)
         self.body.set_margin_bottom(18)
         self._loaded_drives = False
+        self._drive_fractions: dict[str, float] = {}
+        self._workflows_signature = None
+        self._rendered_drives = None
 
         self.hero = Gtk.Box(spacing=32, homogeneous=False)
         hero_left = vertical(8)
@@ -210,6 +214,28 @@ class Home(Page):
         quick_sec.append(self.quick_grid)
         self.body.append(quick_sec)
 
+        wf_sec = vertical(8)
+        wf_head = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        wf_titles = vertical(1)
+        wf_titles.set_hexpand(True)
+        wf_titles.append(Gtk.Label(label="SMART WORKFLOWS", xalign=0, css_classes=["kicker"]))
+        wf_titles.append(Gtk.Label(label="Saved workflows", xalign=0, css_classes=["title-3"]))
+        wf_head.append(wf_titles)
+        manage_wf = button("Manage", lambda: window.navigate("Workflows"))
+        manage_wf.add_css_class("flat")
+        wf_head.append(manage_wf)
+        wf_sec.append(wf_head)
+        self.workflows_grid = Gtk.FlowBox(
+            max_children_per_line=5,
+            min_children_per_line=1,
+            homogeneous=True,
+            selection_mode=Gtk.SelectionMode.NONE,
+            column_spacing=12,
+            row_spacing=12,
+        )
+        wf_sec.append(self.workflows_grid)
+        self.body.append(wf_sec)
+
         self.bottom_split = Gtk.Box(spacing=14, homogeneous=True)
 
         storage_panel = vertical(10)
@@ -255,6 +281,7 @@ class Home(Page):
             point.add_setter(self.hero, "orientation", Gtk.Orientation.VERTICAL)
             point.add_setter(drop_card, "width-request", -1)
             point.add_setter(self.quick_grid, "max-children-per-line", columns)
+            point.add_setter(self.workflows_grid, "max-children-per-line", columns)
             if width <= 700:
                 point.add_setter(self.bottom_split, "orientation", Gtk.Orientation.VERTICAL)
                 point.add_setter(self.bottom_split, "homogeneous", False)
@@ -277,9 +304,40 @@ class Home(Page):
     def refresh_pinned(self):
         pass
 
+    def refresh_workflows(self):
+        from .core.workflows import list_workflows, symbolic_icon
+
+        try:
+            workflows = list_workflows()
+        except (OSError, ValueError):
+            workflows = ()
+        signature = tuple(
+            (wf.id, wf.name, wf.icon, wf.tone, len(wf.steps), wf.builtin)
+            for wf in workflows
+        )
+        if signature == self._workflows_signature:
+            return
+        self._workflows_signature = signature
+        while child := self.workflows_grid.get_first_child():
+            self.workflows_grid.remove(child)
+        for wf in workflows:
+            subtitle = f"{len(wf.steps)} step(s)" if wf.builtin else "Custom"
+            self.workflows_grid.append(action_chip(
+                wf.name,
+                symbolic_icon(wf.icon),
+                wf.tone,
+                lambda wf_id=wf.id: (
+                    self.window.navigate("Workflows"),
+                    self.window.pages["Workflows"].select_workflow(wf_id),
+                ),
+                subtitle=subtitle,
+            ))
+
     def enter(self):
+        self.refresh_workflows()
         if self._loaded_drives or self.window.drives:
-            self.set_drives(self.window.drives)
+            if not (self._loaded_drives and self._rendered_drives == self.window.drives):
+                self.set_drives(self.window.drives)
         else:
             clear(self.drive_strip)
             self.drive_strip.append(label("Checking storage…", "hint", "caption"))
@@ -292,6 +350,7 @@ class Home(Page):
 
     def set_drives(self, drives):
         self._loaded_drives = True
+        self._rendered_drives = tuple(drives)
         self.stat_drives[1].set_text(str(len(drives)))
         clear(self.drive_strip)
         if not drives:
@@ -318,10 +377,20 @@ class Home(Page):
 
             if drive.accessible and drive.total and drive.used is not None:
                 fraction = min(max(drive.used / drive.total, 0.0), 1.0)
-                bar = Gtk.ProgressBar(fraction=fraction, css_classes=["drive-pill-meter"])
+                bar = Gtk.ProgressBar(css_classes=["drive-pill-meter"])
                 if drive.warning in ("low", "critical"):
                     bar.add_css_class(drive.warning)
                 bar.update_property([Gtk.AccessibleProperty.LABEL], [f"{drive.name} storage usage"])
+                prev = self._drive_fractions.get(drive.id)
+                if prev is None:
+                    bar.set_fraction(0.0)
+                    animate_progress(bar, fraction)
+                elif abs(fraction - prev) >= 0.001:
+                    bar.set_fraction(prev)
+                    animate_progress(bar, fraction)
+                else:
+                    bar.set_fraction(fraction)
+                self._drive_fractions[drive.id] = fraction
                 content.append(bar)
 
             btn = Gtk.Button(child=content, css_classes=["drive-row-btn"],
@@ -410,8 +479,9 @@ class Storage(Page):
         super().__init__(window)
         self.folder = None
         self._loaded_drives = False
-        self.views = Gtk.Stack(vhomogeneous=False, transition_duration=140,
-                               transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self._drive_fractions: dict[str, float] = {}
+        self.views = Gtk.Stack(vhomogeneous=False, transition_duration=170,
+                               transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         switcher = Gtk.StackSwitcher(stack=self.views, halign=Gtk.Align.CENTER)
         switcher.add_css_class("storage-switcher")
         self.body.append(switcher)
@@ -487,13 +557,21 @@ class Storage(Page):
         self.drives_box.append(label("Internal storage", "heading"))
         if internal:
             for drive in internal:
-                self.drives_box.append(drive_card(drive, buttons=self._drive_buttons(drive)))
+                prev = self._drive_fractions.get(drive.id)
+                self.drives_box.append(drive_card(drive, buttons=self._drive_buttons(drive),
+                                                  previous_fraction=prev))
+                if drive.accessible and drive.total and drive.used is not None:
+                    self._drive_fractions[drive.id] = min(max(drive.used / drive.total, 0.0), 1.0)
         else:
             self.drives_box.append(label("No internal storage devices detected. Try refreshing.", "hint"))
         self.drives_box.append(label("External storage", "heading"))
         if external:
             for drive in external:
-                self.drives_box.append(drive_card(drive, buttons=self._drive_buttons(drive)))
+                prev = self._drive_fractions.get(drive.id)
+                self.drives_box.append(drive_card(drive, buttons=self._drive_buttons(drive),
+                                                  previous_fraction=prev))
+                if drive.accessible and drive.total and drive.used is not None:
+                    self._drive_fractions[drive.id] = min(max(drive.used / drive.total, 0.0), 1.0)
         else:
             self.drives_box.append(empty_external_card())
 

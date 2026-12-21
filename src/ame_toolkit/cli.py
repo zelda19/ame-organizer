@@ -313,10 +313,35 @@ def _read_password(args) -> str:
     return getpass.getpass("PDF password: ")
 
 
+def _parse_cli_target_size(raw: str) -> int:
+    import re
+    from .core.pdftools import parse_target_bytes
+
+    text = raw.strip()
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(MB|KB|B|BYTES)?", text, re.IGNORECASE)
+    if not match:
+        raise ValueError(f"Invalid target size '{raw}'. Use formats like 500KB, 2MB, or 1024B.")
+    value, unit = match.group(1), match.group(2) or "KB"
+    return parse_target_bytes(value, unit)
+
+
+def _format_size_change(before: int, after: int) -> str:
+    from .core.inspect import format_size
+
+    base = f"{format_size(before)} -> {format_size(after)}"
+    if before <= 0:
+        return base
+    pct = ((before - after) / before) * 100.0
+    if pct >= 0:
+        return f"{base} ({pct:.0f}% saved)"
+    return f"{base} ({-pct:.0f}% larger)"
+
+
 def run_pdf(args):
     from .core.inspect import format_size
     from .core.pdftools import (
         compress_pdf,
+        compress_pdf_to_target,
         extract_pdf_images,
         extract_text,
         images_to_pdf,
@@ -334,10 +359,18 @@ def run_pdf(args):
         out = execute(lambda _, job: merge_pdfs(args.sources, args.output, job), None)
         print(f"Merged {len(args.sources)} PDF(s) -> {out}")
     elif args.pdf_cmd == "compress":
-        out, before, after = execute(
-            lambda _, job: compress_pdf(args.source, args.output, args.preset, job), None
-        )
-        print(f"Compressed {format_size(before)} -> {format_size(after)} ({out})")
+        if args.target_size:
+            target_bytes = _parse_cli_target_size(args.target_size)
+            out, before, after, reached = execute(
+                lambda _, job: compress_pdf_to_target(args.source, args.output, target_bytes, job), None
+            )
+            status = "" if reached else f" [target {format_size(target_bytes)} not reached]"
+            print(f"Compressed {_format_size_change(before, after)}{status} ({out})")
+        else:
+            out, before, after = execute(
+                lambda _, job: compress_pdf(args.source, args.output, args.preset, job), None
+            )
+            print(f"Compressed {_format_size_change(before, after)} ({out})")
     elif args.pdf_cmd == "from-images":
         out = execute(lambda _, job: images_to_pdf(args.sources, args.output, job), None)
         print(f"Created PDF from {len(args.sources)} image(s) -> {out}")
@@ -536,14 +569,42 @@ def run_text(args):
 
 
 def run_image(args):
-    from .core.imagetools import convert_images, resize_images, strip_exif
+    from .core.imagetools import compress_image_to_target, convert_images, resize_images, strip_exif
+    from .core.inspect import format_size
 
     if args.image_cmd == "convert":
+        if args.target_size:
+            target_bytes = _parse_cli_target_size(args.target_size)
+            outputs = []
+            for src in args.sources:
+                out, before, after, reached = execute(
+                    lambda _, job, s=src: compress_image_to_target(
+                        s, args.output_dir, target_bytes, fmt=args.format, job=job
+                    ),
+                    None,
+                )
+                status = "" if reached else f" [target {format_size(target_bytes)} not reached]"
+                print(f"{out} ({_format_size_change(before, after)}{status})")
+                outputs.append(out)
+            return 0
         outputs = execute(
             lambda _, job: convert_images(args.sources, args.output_dir, args.format, quality=args.quality, job=job),
             None,
         )
     elif args.image_cmd == "resize":
+        if args.target_size:
+            target_bytes = _parse_cli_target_size(args.target_size)
+            for src in args.sources:
+                fmt = "WEBP" if src.suffix.lower() == ".webp" else "JPEG"
+                out, before, after, reached = execute(
+                    lambda _, job, s=src, f=fmt: compress_image_to_target(
+                        s, args.output_dir, target_bytes, fmt=f, job=job
+                    ),
+                    None,
+                )
+                status = "" if reached else f" [target {format_size(target_bytes)} not reached]"
+                print(f"{out} ({_format_size_change(before, after)}{status})")
+            return 0
         outputs = execute(
             lambda _, job: resize_images(
                 args.sources, args.output_dir, max_size=args.max_size,
@@ -625,6 +686,57 @@ def run_passgen(args):
     else:
         print(generate_password(args.length, symbols=not args.no_symbols))
     return 0
+
+
+def run_workflow_cli(args):
+    from .core.workflows import ALLOWED_OPERATIONS, get_workflow, list_workflows, plan_workflow, run_workflow
+
+    if args.workflow_cmd == "list":
+        print("Workflows:")
+        for wf in list_workflows():
+            kind = "built-in" if wf.builtin else "saved"
+            ops = ", ".join(step.op for step in wf.steps)
+            print(f"  {wf.id}\t[{kind}]\t{wf.name} — {ops}")
+        print("\nAllowed operations:")
+        for op in ALLOWED_OPERATIONS:
+            print(f"  {op}")
+        return 0
+
+    wf = get_workflow(args.workflow)
+    paths = [Path(p) for p in args.paths]
+    output_dir = Path(args.output) if args.output else None
+    plan = plan_workflow(wf, paths, output_dir=output_dir)
+    print(f"Workflow: {wf.name} ({wf.id})")
+    for item in plan:
+        ins = ", ".join(p.name for p in item.inputs) if item.inputs else "(none)"
+        if not item.outputs:
+            outs = "(no output)"
+        elif item.intermediate:
+            outs = ", ".join(f"(intermediate: {p.name})" for p in item.outputs)
+        else:
+            outs = ", ".join(str(p) for p in item.outputs)
+        note = f" [{item.note}]" if item.note else ""
+        print(f"  {item.step_index + 1}. {item.op}: {ins} -> {outs}{note}")
+    if not args.apply:
+        print("Preview only. Use --apply to run. Nothing changed.")
+        return 0
+
+    result = execute(lambda _, job: run_workflow(wf, paths, output_dir=output_dir, job=job), None)
+    for out in result.outputs:
+        before = result.before_bytes.get(out)
+        if before is not None and out.is_file():
+            after = out.stat().st_size
+            print(f"Saved: {out} ({_format_size_change(before, after)})")
+        else:
+            print(f"Saved: {out}")
+    for note in result.notes:
+        print(f"Note: {note}")
+    for fail in result.failed:
+        print(f"Failed: {fail.source} — {fail.error}", file=sys.stderr)
+    if result.cancelled:
+        print("Cancelled. Partial outputs were kept.")
+        return 130
+    return 1 if result.failed else 0
 
 
 def dispatch(parser, argv):
@@ -738,6 +850,7 @@ def main(argv=None):
     pdf_comp.add_argument("source", type=Path)
     pdf_comp.add_argument("output", type=Path)
     pdf_comp.add_argument("--preset", choices=("screen", "ebook", "printer"), default="ebook")
+    pdf_comp.add_argument("--target-size", help="Compress to target size (e.g. 500KB, 2MB)")
     pdf_comp.set_defaults(run=run_pdf)
     pdf_img = pdf_sub.add_parser("from-images", help="Combine images into a PDF")
     pdf_img.add_argument("output", type=Path)
@@ -858,6 +971,7 @@ def main(argv=None):
     img_conv.add_argument("format", choices=("PNG", "JPG", "JPEG", "WEBP", "png", "jpg", "jpeg", "webp"))
     img_conv.add_argument("sources", nargs="+", type=Path)
     img_conv.add_argument("--quality", type=int, default=85)
+    img_conv.add_argument("--target-size", help="Compress JPEG/WebP to target size (e.g. 500KB, 2MB)")
     img_conv.set_defaults(run=run_image)
     img_res = img_sub.add_parser("resize", help="Resize images preserving aspect ratio")
     img_res.add_argument("output_dir", type=Path)
@@ -866,6 +980,7 @@ def main(argv=None):
     img_res.add_argument("--width", type=positive)
     img_res.add_argument("--height", type=positive)
     img_res.add_argument("--quality", type=int, default=85)
+    img_res.add_argument("--target-size", help="Compress JPEG/WebP to target size (e.g. 500KB, 2MB)")
     img_res.set_defaults(run=run_image)
     img_exif = img_sub.add_parser("strip-exif", help="Write copies without EXIF/metadata")
     img_exif.add_argument("output_dir", type=Path)
@@ -923,5 +1038,16 @@ def main(argv=None):
     passgen.add_argument("--length", type=positive, default=20)
     passgen.add_argument("--no-symbols", action="store_true")
     passgen.set_defaults(run=run_passgen)
+
+    wf_cmd = commands.add_parser("workflow", help="List and run saved smart workflows")
+    wf_sub = wf_cmd.add_subparsers(dest="workflow_cmd", required=True)
+    wf_ls = wf_sub.add_parser("list", help="List built-in and saved workflows and allowed operations")
+    wf_ls.set_defaults(run=run_workflow_cli)
+    wf_run = wf_sub.add_parser("run", help="Preview or run a workflow on selected paths")
+    wf_run.add_argument("workflow", help="Workflow ID or name")
+    wf_run.add_argument("paths", nargs="+", type=Path, help="Input files or folders")
+    wf_run.add_argument("--output", type=Path, help="Optional output folder")
+    wf_run.add_argument("--apply", action="store_true", help="Run the workflow instead of previewing")
+    wf_run.set_defaults(run=run_workflow_cli)
 
     return dispatch(parser, args_list)

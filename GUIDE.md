@@ -1,6 +1,6 @@
 # Ame Toolkit Technical Guide
 
-Ame Toolkit `v2.0.1` is a native Linux desktop workbench (`GTK 4 / libadwaita`) paired with a display-free Python CLI (`ame`). All operations run locally and offline.
+Ame Toolkit `v2.1.0` is a native Linux desktop workbench (`GTK 4 / libadwaita`) paired with a display-free Python CLI (`ame`). All operations run locally and offline.
 
 ## Requirements
 
@@ -95,9 +95,15 @@ All core modules are display-free and run directly through `ame` (or `PYTHONPATH
 - `ame archive extract ARCHIVE DEST [--no-subfolder]`
 - `ame archive create OUTPUT SOURCES... [--format zip|tar.gz|tar.zst] [--skip-dev-caches]`
 
+### Smart Workflows (`ame workflow`)
+- `ame workflow list`
+- `ame workflow run WORKFLOW PATHS... [--output DIR] [--apply]`
+
+Built-in workflows (`prepare-resume`, `share-photos-safely`, `submit-schoolwork`, `share-project`, `prepare-gaming-clip`) and custom saved workflows live in `~/.config/ame-toolkit/workflows.json`. Workflows execute only allowlisted local operations, preview plans before running (distinguishing intermediate steps from final outputs), publish final outputs atomically without overwriting existing files, discard staged intermediate files on cancel, and map step-2+ failures back to original input files for **Retry failed items**.
+
 ### PDF & Office (`ame pdf`)
 - `ame pdf merge OUTPUT SRC1 SRC2...`
-- `ame pdf compress SOURCE OUTPUT [--preset screen|ebook|printer]`
+- `ame pdf compress SOURCE OUTPUT [--preset screen|ebook|printer | --target-size 2MB]`
 - `ame pdf from-images OUTPUT IMG1...`
 - `ame pdf text SOURCE [--output FILE]`
 - `ame pdf from-office SOURCE OUTPUT`
@@ -110,8 +116,8 @@ All core modules are display-free and run directly through `ame` (or `PYTHONPATH
 - `ame pdf unlock SOURCE OUTPUT [--password-stdin]`
 
 ### Images (`ame image`)
-- `ame image convert OUT_DIR PNG|JPEG|WEBP SOURCES... [--quality Q]`
-- `ame image resize OUT_DIR SOURCES... [--max-size N] [--width W] [--height H] [--quality Q]`
+- `ame image convert OUT_DIR PNG|JPEG|WEBP SOURCES... [--quality Q | --target-size 500KB]`
+- `ame image resize OUT_DIR SOURCES... [--max-size N] [--width W] [--height H] [--quality Q | --target-size 500KB]`
 - `ame image strip-exif OUT_DIR SOURCES... [--quality Q]`
 
 ### Media (`ame media`)

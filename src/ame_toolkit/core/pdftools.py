@@ -1,5 +1,6 @@
 import ctypes
 import errno
+import math
 import os
 from pathlib import Path
 import shutil
@@ -14,6 +15,13 @@ from .jobs import Job
 from .sandbox import sandbox_command
 
 COMPRESS_PRESETS = ("screen", "ebook", "printer")
+TARGET_SIZE_PRESETS: tuple[tuple[str, int], ...] = (
+    ("500 KB", 500 * 1024),
+    ("1 MB", 1024 * 1024),
+    ("2 MB", 2 * 1024 * 1024),
+    ("5 MB", 5 * 1024 * 1024),
+    ("10 MB", 10 * 1024 * 1024),
+)
 OFFICE_EXTENSIONS = frozenset({".docx", ".doc", ".odt", ".rtf", ".pptx", ".xlsx"})
 ROTATE_DEGREES = (90, 180, 270)
 _RENAME_NOREPLACE = 1
@@ -313,6 +321,121 @@ def compress_pdf(
         temp_path.unlink(missing_ok=True)
     after = output.stat().st_size
     return output, before, after
+
+
+def parse_target_bytes(value: float | int | str, unit: str = "KB") -> int:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("Enter a positive target size.") from None
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise ValueError("Target size must be greater than zero.")
+    key = unit.strip().upper()
+    if key == "KB":
+        return max(1, int(numeric * 1024))
+    if key == "MB":
+        return max(1, int(numeric * 1024 * 1024))
+    if key in ("B", "BYTES"):
+        return max(1, int(numeric))
+    raise ValueError(f"Unsupported size unit '{unit}'. Choose KB or MB.")
+
+
+def compress_pdf_to_target(
+    source: Path,
+    output: Path,
+    target_bytes: int,
+    job: Job | None = None,
+) -> tuple[Path, int, int, bool]:
+    job = job or Job()
+    job.check()
+    if target_bytes <= 0:
+        raise ValueError("Target size must be greater than zero.")
+    source = require_regular_file(Path(source), "PDF file")
+    output = ensure_new_output(Path(output))
+    gs = _require_tool("gs", "ghostscript")
+    before = source.stat().st_size
+
+    steps: list[tuple[str, int | None, int | None]] = [
+        ("ebook", None, None),
+        ("screen", None, None),
+        ("screen", 96, None),
+        ("screen", 72, 60),
+        ("screen", 54, 45),
+        ("screen", 36, 30),
+        ("screen", 36, 20),
+    ]
+    best_path: Path | None = None
+    best_size: int | None = None
+    reached = False
+
+    with tempfile.TemporaryDirectory(prefix="ame-pdf-target-") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        for index, (preset, dpi, jpeg_q) in enumerate(steps):
+            job.step(index, len(steps), source)
+            candidate = tmp_root / f"attempt-{index}.pdf"
+            escaped = str(candidate).replace("%", "%%")
+            cmd = [
+                gs,
+                "-dSAFER",
+                "-sDEVICE=pdfwrite",
+                "-dCompatibilityLevel=1.4",
+                f"-dPDFSETTINGS=/{preset}",
+                "-dNOPAUSE",
+                "-dQUIET",
+                "-dBATCH",
+            ]
+            if dpi is not None:
+                cmd.extend([
+                    "-dDownsampleColorImages=true",
+                    "-dColorImageDownsampleType=/Bicubic",
+                    "-dColorImageDownsampleThreshold=1.0",
+                    f"-dColorImageResolution={dpi}",
+                    "-dDownsampleGrayImages=true",
+                    "-dGrayImageDownsampleType=/Bicubic",
+                    "-dGrayImageDownsampleThreshold=1.0",
+                    f"-dGrayImageResolution={dpi}",
+                    "-dDownsampleMonoImages=true",
+                    "-dMonoImageDownsampleType=/Subsample",
+                    "-dMonoImageDownsampleThreshold=1.0",
+                    f"-dMonoImageResolution={dpi}",
+                ])
+            if jpeg_q is not None:
+                cmd.extend([
+                    "-dAutoFilterColorImages=false",
+                    "-dColorImageFilter=/DCTEncode",
+                    "-dAutoFilterGrayImages=false",
+                    "-dGrayImageFilter=/DCTEncode",
+                    f"-dJPEGQ={jpeg_q}",
+                ])
+            cmd.extend([f"-sOutputFile={escaped}", "--", str(source)])
+            _run_tool(
+                cmd,
+                "gs",
+                "ghostscript",
+                job,
+                timeout=180,
+                ro_paths=(source,),
+                rw_dirs=(tmp_root,),
+            )
+            size = candidate.stat().st_size
+            if best_size is None or size < best_size:
+                best_size = size
+                best_path = candidate
+            if size <= target_bytes:
+                best_path = candidate
+                best_size = size
+                reached = True
+                break
+
+        if best_path is None or best_size is None:
+            raise ValueError("Ghostscript did not produce an output PDF.")
+        temp_path = make_temp_path(output.parent, ".pdf")
+        try:
+            shutil.copyfile(best_path, temp_path)
+            publish_new(temp_path, output)
+        finally:
+            temp_path.unlink(missing_ok=True)
+    return output, before, best_size, reached
 
 
 def images_to_pdf(sources: list[Path] | tuple[Path, ...], output: Path, job: Job | None = None) -> Path:
