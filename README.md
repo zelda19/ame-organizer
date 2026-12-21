@@ -8,7 +8,7 @@
 
 An all-in-one offline desktop app for everyday file, document, media, and storage tasks on Linux. Everything runs locally on your computer no accounts, no subscriptions, and no uploading private files to websites.
 
-![Home screen showing quick actions, file drop area, and storage overview](assets/demo-v2.png)
+![Home screen showing quick actions, saved workflows, universal drop card, and drives](assets/deve-v3.png)
 
 ## Why use it
 
