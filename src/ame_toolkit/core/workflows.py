@@ -543,7 +543,42 @@ def delete_workflow(workflow_id: str) -> None:
     _save_store(overrides, new_custom)
 
 
-def _reserve_unique(dest_dir: Path, stem: str, suffix: str, reserved: set[Path]) -> Path:
+class _NameReserver:
+    def __init__(self) -> None:
+        self.reserved: set[Path] = set()
+        self._next_index: dict[tuple[Path, str, str], int] = {}
+
+    def reserve(self, dest_dir: Path, stem: str, suffix: str, *, check_fs: bool = True) -> Path:
+        key = (dest_dir, stem, suffix)
+        if key not in self._next_index:
+            candidate = dest_dir / f"{stem}{suffix}"
+            self._next_index[key] = 1
+            if candidate not in self.reserved and (
+                not check_fs or (not candidate.exists() and not candidate.is_symlink())
+            ):
+                self.reserved.add(candidate)
+                return candidate
+        index = self._next_index[key]
+        while True:
+            candidate = dest_dir / f"{stem}-{index}{suffix}"
+            index += 1
+            if candidate in self.reserved:
+                continue
+            if check_fs and (candidate.exists() or candidate.is_symlink()):
+                continue
+            self._next_index[key] = index
+            self.reserved.add(candidate)
+            return candidate
+
+
+def _reserve_unique(
+    dest_dir: Path,
+    stem: str,
+    suffix: str,
+    reserved: set[Path] | _NameReserver,
+) -> Path:
+    if isinstance(reserved, _NameReserver):
+        return reserved.reserve(dest_dir, stem, suffix)
     candidate = unique_output_path(dest_dir, stem, suffix)
     index = 1
     while candidate in reserved:
@@ -604,7 +639,7 @@ def plan_workflow(
     dest_dir = _resolve_output_dir(current, output_dir) if current else (
         Path(os.path.abspath(Path(output_dir).expanduser())) if output_dir else Path.cwd()
     )
-    reserved: set[Path] = set()
+    reserver = _NameReserver()
     plan: list[WorkflowPlanItem] = []
 
     total_steps = len(validated.steps)
@@ -615,14 +650,8 @@ def plan_workflow(
 
         def plan_out(stem: str, suffix: str) -> Path:
             if is_final:
-                return _reserve_unique(dest_dir, stem, suffix, reserved)
-            candidate = Path(f"{stem}{suffix}")
-            counter = 1
-            while candidate in reserved:
-                candidate = Path(f"{stem}-{counter}{suffix}")
-                counter += 1
-            reserved.add(candidate)
-            return candidate
+                return reserver.reserve(dest_dir, stem, suffix, check_fs=True)
+            return reserver.reserve(Path("."), stem, suffix, check_fs=False)
 
         stage_note = "" if is_final else " (intermediate; not saved separately)"
 
@@ -820,7 +849,7 @@ def plan_workflow(
     return tuple(plan)
 
 
-def _publish_temp_to_dest(src: Path, dest_dir: Path, reserved: set[Path]) -> Path:
+def _publish_temp_to_dest(src: Path, dest_dir: Path, reserved: set[Path] | _NameReserver) -> Path:
     # Stage inside dest_dir with 0o644 masked by process umask (make_temp_path), then
     # atomically publish via renameat2(RENAME_NOREPLACE) so existing files are never overwritten.
     staged = make_temp_path(dest_dir, src.suffix)
@@ -877,7 +906,7 @@ def run_workflow(
     produced_temp: set[Path] = set()
     published_outputs: list[Path] = []
     before_bytes: dict[Path, int] = {}
-    reserved: set[Path] = set()
+    reserved = _NameReserver()
     failed: list[BatchFailure] = []
     notes: list[str] = []
     cancelled = False

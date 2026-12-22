@@ -36,6 +36,17 @@ class WindowTests(TemporaryHome):
             time.sleep(0.002)
         self.fail("The GTK operation timed out")
 
+    def wait_for_paint(self, widget):
+        self.wait(widget.get_mapped)
+        clock = widget.get_frame_clock()
+        painted = []
+        handler = clock.connect("after-paint", lambda *_: painted.append(True))
+        try:
+            widget.queue_draw()
+            self.wait(lambda: painted and widget.get_width() > 0 and widget.get_mapped())
+        finally:
+            clock.disconnect(handler)
+
     def test_navigation_and_settings(self):
         from ame_toolkit.settings import load
         for name in ("Organizer", "Recent Files", "Storage", "Backup", "Settings"):
@@ -1539,6 +1550,7 @@ class WindowTests(TemporaryHome):
         wf_page.select_workflow("prepare-resume")
         wf_page._set_inputs((src,))
         wf_page._run_preview()
+        self.wait(lambda: "Intermediate:" in self.page_text(wf_page._preview_box))
         preview_text = self.page_text(wf_page._preview_box)
         self.assertIn("Intermediate:", preview_text)
         self.assertIn("not saved to output folder", preview_text)
@@ -1561,10 +1573,12 @@ class WindowTests(TemporaryHome):
         page = self.window.pages["Job Tracker"]
         self.assertFalse(jt.jobs_path().exists())
         self.wait(lambda: page.pipeline_list.get_mapped() and page.pipeline_list.get_width() > 0)
+        self.wait(lambda: "Track your job hunt privately" in self.page_text(page.pipeline_list))
         self.assertIn("Track your job hunt privately", self.page_text(page.pipeline_list))
         self.assertEqual(page._active_filter, "Active")
 
         self.click(page.tabs, "Statistics")
+        self.wait(lambda: "No platform data yet" in self.page_text(page.platform_box))
         self.assertEqual(page.stat_cards["total"].get_text(), "0")
         for chart in (page.platform_box, page.resume_box, page.setup_box):
             self.assertFalse(list(self.widgets(chart, Gtk.ProgressBar)))
@@ -1580,7 +1594,7 @@ class WindowTests(TemporaryHome):
         search = next(self.widgets(palette, Gtk.SearchEntry))
         search.set_text("job")
         self.wait(lambda: True)
-        row_names = {r.get_name() for r in self.widgets(palette, Gtk.ListBoxRow)}
+        row_names = {r.get_name() for r in self.widgets(palette, Gtk.ListBoxRow) if r.get_child_visible()}
         for expected_id in ("Job Tracker", "sub:jobs:pipeline", "sub:jobs:add", "sub:jobs:followups", "sub:jobs:stats"):
             self.assertIn(expected_id, row_names)
         palette.force_close()
@@ -1607,6 +1621,7 @@ class WindowTests(TemporaryHome):
         jt.add_application("Declined Ltd", "IT", status="Rejected", platform="Indeed")
         jt.add_application("Silent Ltd", "IT", status="Ghosted", platform="Indeed")
         page.reload()
+        self.wait(lambda: page.summary_btns["total"].get_label() == "4 total")
         self.assertEqual(page.summary_btns["total"].get_label(), "4 total")
         self.assertEqual(page.summary_btns["active"].get_label(), "2 active")
         # Globex Corp is BOTH overdue and likely ghosted: must count as 1 unique follow-up, not 2
@@ -1644,6 +1659,7 @@ class WindowTests(TemporaryHome):
         self.assertIn("Follow-up due", self.page_text(page.followup_list))
         self.click(page.followup_list, "Log Follow-Up")
         self.assertTrue(any(event.event_type == "follow_up" for event in jt.list_events(a1.id)))
+        self.wait(lambda: page.summary_btns["followup"].get_label() == "0 need follow-up")
         self.assertEqual(page.summary_btns["followup"].get_label(), "0 need follow-up")
 
         # Wide Master-Detail side inspector updates status without opening a modal dialog
@@ -1658,11 +1674,13 @@ class WindowTests(TemporaryHome):
         self.assertIsNone(self.window.get_visible_dialog())
         self.click(page.inspector_pane, "Interview")
         self.wait(lambda: jt.get_application(a1.id).status == "Interview")
+        self.wait(lambda: page.summary_btns["interviews"].get_label() == "1 interview")
         self.assertEqual(page.summary_btns["interviews"].get_label(), "1 interview")
         page.close_inspector()
         self.assertFalse(page.inspector_pane.get_visible())
 
         self.click(page.tabs, "Statistics")
+        self.wait(lambda: page.stat_cards["total"].get_text() == "4")
         self.assertEqual(page.stat_cards["total"].get_text(), "4")
         self.assertEqual(page.stat_cards["response"].get_text(), "50.0%")
         funnel_text = self.page_text(page.funnel_box)
@@ -1705,40 +1723,54 @@ class WindowTests(TemporaryHome):
         self.assertFalse(home.mascot.get_visible())
 
     def test_job_tracker_bounds_keyboard_and_motion(self):
-        from gi.repository import Gtk
+        from gi.repository import Gdk, Gtk
         from ame_toolkit.core import jobtracker as jt
 
-        for index in range(200):
-            jt.add_application(
-                f"Example {index} — {'LongCompanyName' * 6}", "Customer Support Specialist",
-                applied_at="2026-01-01", follow_up_at="2026-01-02",
-                resume_version="Senior-Technical-Support-Specialist-January-2026.pdf",
-            )
         gtk = Gtk.Settings.get_default()
         self.addCleanup(gtk.set_property, "gtk-enable-animations", gtk.get_property("gtk-enable-animations"))
         gtk.set_property("gtk-enable-animations", False)
         self.window.navigate("Job Tracker")
         page = self.window.pages["Job Tracker"]
+        self.wait(lambda: page._data_revision > 0)
 
-        for width, height in ((980, 720), (360, 680), (300, 340)):
-            self.window.set_default_size(width, height)
-            self.wait(lambda: self.window.get_width() == width and self.window.get_height() == height)
-            for dark in (True, False):
-                if self.window.has_css_class("theme-dark") != dark:
-                    self.window.toggle_theme()
-                for tab in ("Pipeline", "Follow-Ups", "Statistics"):
-                    with self.subTest(width=width, height=height, dark=dark, tab=tab):
-                        self.click(page.tabs, tab)
-                        visible = page.views.get_visible_child()
-                        frames = []
-                        visible.add_tick_callback(lambda *_: frames.append(True) or False)
-                        self.wait(lambda: frames and visible.get_width() > 0 and visible.get_mapped())
-                        self.assertFalse(page.views.get_transition_running())
-                        self.assertLessEqual(page.get_width(), self.window.get_width())
-                        self.assertLessEqual(page.body.get_width(), page.get_width())
+        for count in (0, 200):
+            if count:
+                for index in range(count):
+                    jt.add_application(
+                        f"Example {index} — {'LongCompanyName' * 6}", "Customer Support Specialist",
+                        applied_at="2026-01-01", follow_up_at="2026-01-02",
+                        resume_version="Senior-Technical-Support-Specialist-January-2026.pdf",
+                    )
+                page.reload()
+                self.wait(lambda: len(page.apps) == count)
+            for width, height in ((980, 720), (360, 680), (900, 700), (300, 340)):
+                self.window.set_default_size(width, height)
+                self.wait(lambda: self.window.get_width() == width and self.window.get_height() == height)
+                for dark in (True, False):
+                    if self.window.has_css_class("theme-dark") != dark:
+                        self.window.toggle_theme()
+                    for tab in ("Pipeline", "Follow-Ups", "Statistics"):
+                        with self.subTest(count=count, width=width, height=height, dark=dark, tab=tab):
+                            self.click(page.tabs, tab)
+                            visible = page.views.get_visible_child()
+                            self.wait_for_paint(visible)
+                            self.assertFalse(page.views.get_transition_running())
+                            self.assertLessEqual(page.get_width(), self.window.get_width())
+                            self.assertLessEqual(page.body.get_width(), page.get_width())
+                            self.assertLessEqual(self.window.overlay.get_height(), height)
+                            self.assertLessEqual(page.get_height(), height)
 
         self.click(page.tabs, "Pipeline")
-        self.wait(lambda: page.pipeline_list.get_mapped())
+        self.wait_for_paint(page.pipeline_list)
+        self.assertTrue(page._on_page_key(None, Gdk.KEY_slash, 0, Gdk.ModifierType(0)))
+        self.assertTrue(self.window.get_focus().is_ancestor(page.search_entry))
+        self.assertTrue(page.next_page_btn.grab_focus())
+
+        def pagination_in_view():
+            ok, bounds = page.next_page_btn.compute_bounds(page)
+            return ok and bounds.get_y() >= 0 and bounds.get_y() + bounds.get_height() <= page.get_height()
+
+        self.wait(pagination_in_view)
         # Default pagination is 25 / page
         self.assertEqual(page.pipeline_list.get_model().get_n_items(), 25)
         self.assertIn("Showing 1–25 of 200", page.page_info_label.get_text())
@@ -1783,6 +1815,7 @@ class WindowTests(TemporaryHome):
         page = self.window.pages["Job Tracker"]
         jt.add_application("Acme", "Dev")
         page.reload()
+        self.wait(lambda: len(page.apps) == 1)
         self.click(page, "+ Add Application")
         self.wait(lambda: self.window.get_visible_dialog() is not None)
         dialog = self.window.get_visible_dialog()
@@ -1815,6 +1848,12 @@ class WindowTests(TemporaryHome):
         page = self.window.pages["Job Tracker"]
         page._today_override = today
 
+        def open_calendar(picker):
+            # Visibility alone can precede the Wayland parent surface's first commit.
+            self.wait_for_paint(picker)
+            picker.popup()
+            self.wait_for_paint(picker.popover)
+
         # Open Add dialog and verify both date pickers exist (no manual YYYY-MM-DD entries)
         page.open_add_dialog()
         self.wait(lambda: self.window.get_visible_dialog() is not None)
@@ -1827,8 +1866,7 @@ class WindowTests(TemporaryHome):
         self.assertEqual(followup_picker._label.get_text(), "None")
 
         # Open Follow-Up popover, select a specific day, verify stored ISO + readable label
-        followup_picker.popover.popup()
-        self.wait(lambda: followup_picker.popover.is_visible())
+        open_calendar(followup_picker)
         target_gdt = GLib.DateTime.new_local(2026, 12, 28, 0, 0, 0)
         followup_picker.calendar.select_day(target_gdt)
         followup_picker.calendar.emit("day-selected")
@@ -1837,15 +1875,13 @@ class WindowTests(TemporaryHome):
         self.assertEqual(followup_picker._label.get_text(), _format_display_date("2026-12-28"))
 
         # Click Today quick-select button
-        followup_picker.popover.popup()
-        self.wait(lambda: followup_picker.popover.is_visible())
+        open_calendar(followup_picker)
         followup_picker.today_btn.emit("clicked")
         self.wait(lambda: not followup_picker.popover.is_visible())
         self.assertEqual(followup_picker.get_iso(), today.isoformat())
 
         # Click Clear button for optional Follow-Up date
-        followup_picker.popover.popup()
-        self.wait(lambda: followup_picker.popover.is_visible())
+        open_calendar(followup_picker)
         followup_picker.clear_btn.emit("clicked")
         self.wait(lambda: not followup_picker.popover.is_visible())
         self.assertIsNone(followup_picker.get_iso())
@@ -1875,8 +1911,7 @@ class WindowTests(TemporaryHome):
         edit_pickers = list(self.widgets(edit_dlg, _DatePicker))
         self.assertIsNone(edit_pickers[1].get_iso())
         corrected = today - timedelta(days=3)
-        edit_pickers[0].popover.popup()
-        self.wait(lambda: edit_pickers[0].popover.is_visible())
+        open_calendar(edit_pickers[0])
         edit_pickers[0].calendar.select_day(GLib.DateTime.new_local(corrected.year, corrected.month, corrected.day, 0, 0, 0))
         self.wait(lambda: not edit_pickers[0].popover.is_visible())
         self.click(edit_dlg, "Save")
@@ -1894,8 +1929,7 @@ class WindowTests(TemporaryHome):
         self.wait(lambda: self.window.get_visible_dialog() is not None)
         detail = self.window.get_visible_dialog()
         detail_picker = next(self.widgets(detail, _DatePicker))
-        detail_picker.popover.popup()
-        self.wait(lambda: detail_picker.popover.is_visible())
+        open_calendar(detail_picker)
         nav_buttons = [b for b in self.widgets(detail_picker.calendar, Gtk.Button)
                        if b.get_tooltip_text() in ("Previous Month", "Next Month", "Previous Year", "Next Year")]
         self.assertEqual(len(nav_buttons), 4)
@@ -1926,6 +1960,7 @@ class WindowTests(TemporaryHome):
         # Stats tab is lazy-rendered when entering on Pipeline
         self.assertTrue(page._stats_dirty)
         self.click(page.tabs, "Statistics")
+        self.wait(lambda: not page._stats_dirty)
         self.assertFalse(page._stats_dirty)
         self.assertEqual(page.stat_cards["total"].get_text(), "1")
         self.click(page.tabs, "Pipeline")
@@ -1938,7 +1973,7 @@ class WindowTests(TemporaryHome):
         note_entry.set_text("Spoke with hiring manager")
         self.click(detail, "Add")
         self.wait(lambda: any(e.event_type == "note" and "hiring manager" in e.detail for e in jt.list_events(app.id)))
-        self.assertIn("Spoke with hiring manager", self.page_text(detail))
+        self.wait(lambda: "Spoke with hiring manager" in self.page_text(detail))
 
         # Revert Screening -> Applied in 1 click
         self.click(detail, "Applied")
@@ -1986,11 +2021,12 @@ class WindowTests(TemporaryHome):
         self.window.navigate("Job Tracker")
         page = self.window.pages["Job Tracker"]
         page.reload()
+        self.wait(lambda: len(page.apps) == 1 and page._is_wide())
 
         # Select app into wide inspector
         page._select_application(app)
         self.wait(lambda: page.inspector_pane.get_visible())
-        body_before = page.inspector_scroll.get_child()
+        body_before = page.inspector_viewport.get_child()
         self.assertIn("Copy Contact", self.page_text(page.inspector_pane))
         self.assertIn("Copy Job Link", self.page_text(page.inspector_pane))
         selectable_notes = [
@@ -2007,7 +2043,7 @@ class WindowTests(TemporaryHome):
         note_entry.set_text("Kept inspector widget alive")
         self.click(page.inspector_pane, "Add")
         self.wait(lambda: any(e.event_type == "note" for e in jt.list_events(app.id)))
-        self.assertIs(page.inspector_scroll.get_child(), body_before)
+        self.assertIs(page.inspector_viewport.get_child(), body_before)
 
         # Import button is exposed in header
         self.assertIn("Import…", self.page_text(page))
@@ -2044,6 +2080,7 @@ class WindowTests(TemporaryHome):
         page = self.window.pages["Job Tracker"]
         page._today_override = today
         page.reload()
+        self.wait(lambda: len(page.apps) == 1 and page._is_wide())
 
         # Quick status change to Ghosted followed by undo restores both status and last_contact_at
         page._quick_status(stale.id, "Ghosted")
@@ -2079,3 +2116,545 @@ class WindowTests(TemporaryHome):
             self.wait(lambda: self.window.get_visible_dialog() is not None)
         self.assertIn("Stale Screening Co", self.window.get_visible_dialog().get_title())
         self.window.get_visible_dialog().force_close()
+
+    def test_home_background_refresh_keeps_nav_and_palette_usable_and_coalesces(self):
+        from threading import Event
+        from unittest.mock import patch
+        from ame_toolkit import pages as pages_mod
+
+        started = Event()
+        release = Event()
+
+        def slow_latest_batch():
+            started.set()
+            self.assertTrue(release.wait(timeout=8))
+            return None
+
+        self.wait(lambda: "home-overview" not in self.window._bg_running)
+        with patch.object(pages_mod, "latest_batch", side_effect=slow_latest_batch):
+            self.window.pages["Home"].enter()
+            self.assertTrue(started.wait(timeout=1.0))
+            # Sidebar and palette remain usable while Home activity read is pending
+            self.assertIsNone(self.window.job)
+            self.assertTrue(self.window.nav.get_sensitive())
+            self.window.open_palette()
+            self.wait(lambda: self.window.get_visible_dialog() is not None)
+            self.window.get_visible_dialog().force_close()
+            self.wait(lambda: self.window.get_visible_dialog() is None)
+            # Navigating away invalidates the pending Home refresh
+            self.window.navigate("Activity")
+            release.set()
+
+        # Verify coalescing: 10 rapid calls keep at most 1 running + 1 pending
+        gate = Event()
+        done_values = []
+        win = self.window
+        win.run_background("coalesce-test", lambda: (gate.wait(timeout=2.0), "first")[1], done_values.append)
+        for i in range(9):
+            win.run_background("coalesce-test", lambda v=f"v{i}": v, done_values.append)
+        self.assertIn("coalesce-test", win._bg_pending)
+        gate.set()
+        self.wait(lambda: "v8" in done_values)
+        self.assertEqual(done_values, ["v8"])
+
+    def test_home_undo_restores_a_real_move_and_refreshes_activity(self):
+        from ame_toolkit.core.organizer import apply_moves, latest_batch, plan_moves
+
+        home = self.window.pages["Home"]
+        self.wait(lambda: home._overview_loaded)
+        self.assertNotIn("Latest file batch", self.page_text(home.activity_box))
+        files = [self.downloads / name for name in ("report.txt", "notes.txt", "draft.txt")]
+        for file in files:
+            file.write_text(file.name)
+        result = apply_moves(plan_moves(self.downloads))
+        self.assertEqual(len(result.completed), 3, result.error)
+        home.refresh_overview()
+        self.wait(lambda: "3 moved" in self.page_text(home.activity_box))
+        self.assertEqual(home._overview_batch_id, latest_batch().batch)
+        self.click(home.activity_box, "Undo")
+        self.respond("Restore")
+        self.assertEqual(self.window.stack.get_visible_child_name(), "Home")
+        self.wait(lambda: "3 undone" in self.page_text(home.activity_box))
+        for file in files:
+            self.assertEqual(file.read_text(), file.name)
+        self.assertNotIn("Undo", self.page_text(home.activity_box))
+
+    def test_home_partial_and_failed_history_show_correct_undo_availability(self):
+        from gi.repository import Gtk
+        from ame_toolkit.core.organizer import Batch
+
+        home = self.window.pages["Home"]
+        self.wait(lambda: home._overview_loaded)
+        for batch, summary, undo in (
+            (Batch("partial", 1, 0, 2, 0), "1 moved · 2 undone", True),
+            (Batch("failed", 0, 0, 0, 3), "3 failed", False),
+        ):
+            with self.subTest(summary=summary):
+                home.show_overview((batch, ()))
+                self.assertIn(summary, self.page_text(home.activity_box))
+                self.assertEqual(
+                    any(button.get_label() == "Undo" for button in self.widgets(home.activity_box, Gtk.Button)),
+                    undo,
+                )
+
+    def test_home_undo_rejects_a_different_latest_batch(self):
+        from ame_toolkit.core.organizer import apply_moves, plan_moves
+
+        home = self.window.pages["Home"]
+        first = self.downloads / "first.txt"
+        first.write_text("first")
+        self.assertEqual(len(apply_moves(plan_moves(self.downloads)).completed), 1)
+        home.refresh_overview()
+        self.wait(lambda: "1 moved" in self.page_text(home.activity_box))
+        second = self.downloads / "second.txt"
+        second.write_text("second")
+        self.assertEqual(len(apply_moves(plan_moves(self.downloads)).completed), 1)
+        self.click(home.activity_box, "Undo")
+        self.wait(lambda: self.window.get_visible_dialog() is not None)
+        self.assertIn("Activity changed", self.window.get_visible_dialog().get_body())
+        self.assertFalse(first.exists())
+        self.assertFalse(second.exists())
+
+    def test_home_leaving_and_mutation_cannot_deliver_an_old_batch(self):
+        from threading import Event
+        from ame_toolkit import pages
+        from ame_toolkit.core.organizer import Batch, apply_moves, plan_moves
+
+        home = self.window.pages["Home"]
+        self.wait(lambda: home._overview_loaded)
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        original = pages.latest_batch
+
+        def delayed():
+            if not started.is_set():
+                started.set()
+                self.assertTrue(release.wait(8))
+                return Batch("obsolete", 999, 0, 0, 0)
+            return original()
+
+        deliveries = []
+        with (patch.object(pages, "latest_batch", side_effect=delayed),
+              patch.object(home, "show_overview", wraps=home.show_overview) as show):
+            home.refresh_overview()
+            self.assertTrue(started.wait(2))
+            self.window.navigate("Activity")
+            file = self.downloads / "fresh.txt"
+            file.write_text("new")
+            self.assertEqual(len(apply_moves(plan_moves(self.downloads)).completed), 1)
+            self.wait(lambda: self.window.job is None)
+            self.window.navigate("Home")
+            release.set()
+            self.wait(lambda: "1 moved" in self.page_text(home.activity_box))
+            deliveries.extend(call.args[0][0].batch for call in show.call_args_list)
+        self.assertEqual(deliveries, [home._overview_batch_id])
+        self.assertNotIn("obsolete", deliveries)
+
+    def test_job_tracker_discards_delayed_statistics_after_newer_reload(self):
+        from threading import Event
+        from ame_toolkit.core import jobtracker as jt
+
+        jt.add_application("Alpha Corp", "IT Support")
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+        self.wait(lambda: len(page.apps) == 1)
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        original = jt.read_snapshot
+
+        def delayed_snapshot():
+            result = original()
+            started.set()
+            self.assertTrue(release.wait(8))
+            return result
+
+        with patch.object(jt, "read_snapshot", side_effect=delayed_snapshot):
+            self.click(page.tabs, "Statistics")
+            self.assertTrue(started.wait(2))
+            jt.add_application("Beta Corp", "SOC Analyst")
+            self.click(page.tabs, "Pipeline")
+            page.reload()
+            release.set()
+            self.wait(lambda: "jobs-reload" not in self.window._bg_running)
+        self.assertEqual({a.company for a in page.apps}, {"Alpha Corp", "Beta Corp"})
+        self.click(page.tabs, "Statistics")
+        self.wait(lambda: page.stat_cards["total"].get_text() == "2")
+        self.assertEqual(set(page._flags_by_id), {a.id for a in page.apps})
+
+    def test_job_tracker_refreshes_after_external_cli_edit_during_read(self):
+        import sys
+        from threading import Event
+        from .support import ROOT
+        from ame_toolkit.core import jobtracker as jt
+
+        app = jt.add_application("Original", "Engineer")
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+        self.wait(lambda: len(page.apps) == 1)
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        original = jt.list_applications
+
+        def delayed_read():
+            result = original()
+            started.set()
+            self.assertTrue(release.wait(8))
+            return result
+
+        with patch.object(jt, "list_applications", side_effect=delayed_read):
+            page.reload()
+            self.assertTrue(started.wait(2))
+            subprocess.run(
+                [sys.executable, "-m", "ame_toolkit", "jobs", "update", str(app.id), "--company", "External"],
+                env={**os.environ, "PYTHONPATH": str(ROOT / "src")}, check=True, capture_output=True, timeout=10,
+            )
+            release.set()
+            self.wait(lambda: page.apps[0].company == "External")
+
+    def check_job_tracker_timeline_during(self, action):
+        from threading import Event
+        from gi.repository import Gtk
+        from ame_toolkit.core import jobtracker as jt
+        from ame_toolkit.jobs_ui import _DatePicker
+
+        app = jt.add_application("Timeline Co", "Engineer", follow_up_at="2026-12-30")
+        jt.add_note_event(app.id, "Existing event")
+        self.window.set_default_size(980, 720)
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+        self.wait(lambda: len(page.apps) == 1 and page._is_wide())
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        original = jt.list_events
+
+        def delayed(app_id):
+            result = original(app_id)
+            started.set()
+            self.assertTrue(release.wait(8))
+            return result
+
+        with patch.object(jt, "list_events", side_effect=delayed):
+            page._select_application(app)
+            self.assertTrue(started.wait(2))
+            body = page.inspector_viewport.get_child()
+            entry = next(self.widgets(body, Gtk.Entry))
+            entry.set_text("Draft")
+            if action == "note":
+                entry.emit("activate")
+            elif action == "follow-up":
+                next(self.widgets(body, _DatePicker)).clear_btn.emit("clicked")
+                self.assertIsNone(jt.get_application(app.id).follow_up_at)
+            else:
+                self.click(page.tabs, "Statistics")
+                self.wait(lambda: page.stat_cards["total"].get_text() == "1")
+            release.set()
+            self.wait(lambda: "Existing event" in self.page_text(body) and not body.timeline_pending)
+            self.assertIs(page.inspector_viewport.get_child(), body)
+            self.assertNotIn("Loading timeline", self.page_text(body))
+            if action == "note":
+                self.assertEqual(self.page_text(body).count("Draft"), 1)
+            else:
+                self.assertEqual(entry.get_text(), "Draft")
+
+    def test_job_tracker_note_during_timeline_read(self):
+        self.check_job_tracker_timeline_during("note")
+
+    def test_job_tracker_followup_date_during_timeline_read(self):
+        self.check_job_tracker_timeline_during("follow-up")
+
+    def test_job_tracker_statistics_during_timeline_read(self):
+        self.check_job_tracker_timeline_during("statistics")
+
+    def test_job_tracker_rapid_selection_resize_and_delete_rejects_old_timeline(self):
+        from threading import Event
+        from ame_toolkit.core import jobtracker as jt
+
+        first = jt.add_application("First", "Engineer")
+        second = jt.add_application("Second", "Engineer")
+        jt.add_note_event(first.id, "Old first timeline")
+        jt.add_note_event(second.id, "Current second timeline")
+        self.window.set_default_size(980, 720)
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+        self.wait(lambda: len(page.apps) == 2 and page._is_wide())
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        original = jt.list_events
+
+        def delayed(app_id):
+            result = original(app_id)
+            if app_id == first.id:
+                started.set()
+                self.assertTrue(release.wait(8))
+            return result
+
+        with patch.object(jt, "list_events", side_effect=delayed):
+            page._select_application(first)
+            self.assertTrue(started.wait(2))
+            page._select_application(second)
+            self.window.set_default_size(360, 680)
+            self.wait(lambda: not page._is_wide() and not page.inspector_pane.get_visible())
+            self.assertTrue(page._delete_app(first.id))
+            self.window.set_default_size(980, 720)
+            release.set()
+            self.wait(lambda: page.inspector_pane.is_visible()
+                      and "Current second timeline" in self.page_text(page.inspector_pane))
+        self.assertNotIn("Old first timeline", self.page_text(page.inspector_pane))
+        self.assertEqual(page._selected_app_id, second.id)
+
+    def test_job_tracker_large_pipeline_reuses_order_for_selection_density_and_pages(self):
+        import sqlite3
+        from ame_toolkit.core import jobtracker as jt
+
+        jt.add_application("Seed", "Engineer")
+        with sqlite3.connect(jt.jobs_path()) as db:
+            db.execute("""
+                WITH RECURSIVE data(i) AS (VALUES(2) UNION ALL SELECT i + 1 FROM data WHERE i < 10000)
+                INSERT INTO applications (company, role, applied_at, last_contact_at, created_ns, updated_ns)
+                SELECT 'Company ' || i, 'Engineer', '2026-01-01', '2026-01-01', i, i FROM data
+            """)
+        self.window.set_default_size(360, 680)
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+        self.wait(lambda: len(page.apps) == 10000 and not page._is_wide())
+        order = page._filtered_apps
+        with patch.object(jt, "filter_applications", wraps=jt.filter_applications) as filtering:
+            page._move_selection(1)
+            page._change_page(1)
+            page.density_btn.set_active(not page.density_btn.get_active())
+            self.assertIs(page._filtered_apps, order)
+            filtering.assert_not_called()
+            page.search_entry.set_text("Company 10000")
+            self.wait(lambda: len(page._filtered_apps) == 1)
+            self.assertEqual(page._filtered_apps[0].company, "Company 10000")
+            self.assertEqual(filtering.call_count, 1)
+
+    def test_job_tracker_threshold_change_supersedes_delayed_reload(self):
+        from datetime import date
+        from threading import Event
+        from ame_toolkit.core import jobtracker as jt
+
+        app = jt.add_application("Threshold Co", "Engineer", today="2026-01-01")
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+        page._today_override = date(2026, 1, 21)
+        self.wait(lambda: app.id in page._flags_by_id)
+        self.assertTrue(page._flags_by_id[app.id].likely_ghosted)
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        original = jt.list_applications
+
+        def delayed():
+            result = original()
+            started.set()
+            self.assertTrue(release.wait(8))
+            return result
+
+        with patch.object(jt, "list_applications", side_effect=delayed):
+            page.reload()
+            self.assertTrue(started.wait(2))
+            page.applied_days_spin.set_value(30)
+            release.set()
+            self.wait(lambda: "jobs-reload" not in self.window._bg_running)
+        self.assertFalse(page._flags_by_id[app.id].likely_ghosted)
+        self.assertEqual(page.summary_btns["followup"].get_label(), "0 need follow-up")
+
+    def test_job_tracker_export_duplicate_failure_and_recovery(self):
+        from threading import Event
+        from gi.repository import Gio, Gtk
+        from ame_toolkit.core import jobtracker as jt
+
+        jt.add_application("Export Co", "Engineer")
+        self.window.navigate("Job Tracker")
+        page = self.window.pages["Job Tracker"]
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        original = jt.export_jobs
+        first, duplicate, failed, recovered = (self.home / f"{name}.csv" for name in (
+            "first", "duplicate", "failed", "recovered",
+        ))
+        destinations = iter((first, duplicate, failed, recovered))
+        toasts = []
+
+        class FileDialog:
+            def save(self, parent, cancellable, callback):
+                callback(self, next(destinations))
+
+            def save_finish(self, result):
+                return Gio.File.new_for_path(str(result))
+
+        def export(apps, events, target, *args, **kwargs):
+            if target == first:
+                started.set()
+                self.assertTrue(release.wait(8))
+            if target == failed:
+                raise OSError("Controlled export failure")
+            return original(apps, events, target, *args, **kwargs)
+
+        with (patch.object(Gtk, "FileDialog", return_value=FileDialog()),
+              patch.object(jt, "export_jobs", side_effect=export) as calls,
+              patch.object(self.window, "toast", side_effect=toasts.append)):
+            page.export_to("csv")
+            self.assertTrue(started.wait(2))
+            page.export_to("csv")
+            self.assertTrue(any("already in progress" in text for text in toasts))
+            self.assertTrue(page._export_in_progress)
+            self.assertFalse(first.exists())
+            release.set()
+            self.wait(lambda: not page._export_in_progress)
+            self.assertIn("Export Co", first.read_text())
+            self.assertFalse(duplicate.exists())
+            self.assertEqual(calls.call_count, 1)
+            page.export_to("csv")
+            self.wait(lambda: not page._export_in_progress)
+            self.assertIn("Controlled export failure", self.window.get_visible_dialog().get_body())
+            self.window.get_visible_dialog().force_close()
+            self.assertFalse(failed.exists())
+            page.export_to("csv")
+            self.wait(lambda: not page._export_in_progress)
+            self.assertEqual(first.read_bytes(), recovered.read_bytes())
+            self.assertEqual(calls.call_count, 3)
+
+    def test_workflow_preview_invalidation_and_paginated_failures(self):
+        from threading import Event
+        from unittest.mock import patch
+        from ame_toolkit.core import workflows
+        from ame_toolkit.core.jobs import BatchFailure
+
+        src = self.home / "doc.docx"
+        src.write_bytes(b"docx")
+        self.window.navigate("Workflows")
+        wf_page = self.window.pages["Workflows"]
+        wf_page.select_workflow("prepare-resume")
+        wf_page._set_inputs((src,))
+
+        # Late preview callback rejected after step edit
+        started = Event()
+        release = Event()
+
+        def slow_plan(wf, paths, out_dir=None):
+            started.set()
+            release.wait(timeout=2.0)
+            return (workflows.WorkflowPlanItem(0, "office_to_pdf", tuple(paths), (self.home / "late.pdf",), "STALE"),)
+
+        with patch.object(workflows_ui_mod := __import__("ame_toolkit.workflows_ui", fromlist=["plan_workflow"]),
+                          "plan_workflow", side_effect=slow_plan):
+            wf_page._run_preview()
+            self.assertTrue(started.wait(timeout=1.0))
+            wf_page._remove_step(0)
+            release.set()
+            self.wait(lambda: "workflow-preview" not in self.window._bg_running)
+        self.assertNotIn("STALE", self.page_text(wf_page._preview_box))
+
+        # Failures beyond 20 are paginated and every failure remains accessible
+        failures = tuple(
+            BatchFailure(source=self.home / f"bad-{i:02d}.docx", error=f"Error detail {i:02d}")
+            for i in range(25)
+        )
+        res = workflows.WorkflowResult(outputs=(), failed=failures, notes=(), before_bytes={})
+        wf_page._render_results(res)
+        text_p1 = self.page_text(wf_page._results_box)
+        self.assertIn("Error detail 00", text_p1)
+        self.assertIn("Showing failures 1–20 of 25", text_p1)
+        self.click(wf_page._results_box, "Next failures")
+        text_p2 = self.page_text(wf_page._results_box)
+        self.assertIn("Error detail 24", text_p2)
+        self.assertIn("Showing failures 21–25 of 25", text_p2)
+        self.assertIn("Retry failed items", text_p2)
+
+    def test_workflow_restarts_interrupted_preview_and_pages_all_paths(self):
+        from threading import Event
+        from ame_toolkit import workflows_ui
+        from ame_toolkit.core.workflows import WorkflowPlanItem
+
+        self.window.navigate("Workflows")
+        page = self.window.pages["Workflows"]
+        page.select_workflow("prepare-resume")
+        inputs = (self.home / "resume.docx",)
+        page._set_inputs(inputs)
+        paths = tuple(self.home / f"planned-{i:04d}.pdf" for i in range(21))
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def delayed(*_):
+            started.set()
+            self.assertTrue(release.wait(8))
+            return (WorkflowPlanItem(0, "office_to_pdf", inputs, paths, "Preview"),)
+
+        with patch.object(workflows_ui, "plan_workflow", side_effect=delayed) as plan:
+            page._run_preview()
+            self.assertTrue(started.wait(2))
+            for _ in range(2):
+                self.window.navigate("Home")
+                self.window.navigate("Workflows")
+            release.set()
+            self.wait(lambda: "planned-0019.pdf" in self.page_text(page._preview_box))
+            self.assertEqual(plan.call_count, 2)
+        self.assertNotIn("Planning steps", self.page_text(page._preview_box))
+        self.click(page._preview_box, "Next paths")
+        self.assertIn("planned-0020.pdf", self.page_text(page._preview_box))
+
+    def test_workflow_restores_result_metadata_and_pages_1000_outputs_and_failures(self):
+        from threading import Event
+        from ame_toolkit import workflows_ui
+        from ame_toolkit.core.jobs import BatchFailure
+        from ame_toolkit.core.workflows import WorkflowResult
+
+        self.window.navigate("Workflows")
+        page = self.window.pages["Workflows"]
+        paths = tuple(self.home / f"out-{i:04d}.pdf" for i in range(1000))
+        failures = tuple(BatchFailure(path, f"Failure {i:04d}") for i, path in enumerate(paths))
+        result = WorkflowResult(outputs=paths, failed=failures, notes=("Result note",), before_bytes={})
+        started, release = Event(), Event()
+        self.addCleanup(release.set)
+        original = type(paths[0]).stat
+
+        def delayed(path, *args, **kwargs):
+            if path == paths[0]:
+                started.set()
+                self.assertTrue(release.wait(8))
+            return original(path, *args, **kwargs)
+
+        with (patch.object(type(paths[0]), "stat", delayed),
+              patch.object(workflows_ui, "run_workflow") as run):
+            page._render_results(result)
+            self.assertTrue(started.wait(2))
+            for _ in range(2):
+                self.window.navigate("Home")
+                self.window.navigate("Workflows")
+            release.set()
+            self.wait(lambda: "out-0019.pdf" in self.page_text(page._results_box)
+                      and page._load_result_cards is None)
+            for _ in range(49):
+                self.click(page._results_box, "Next")
+                self.click(page._results_box, "Next failures")
+            self.wait(lambda: page._load_result_cards is None)
+            run.assert_not_called()
+        text = self.page_text(page._results_box)
+        self.assertIn("out-0999.pdf", text)
+        self.assertIn("Failure 0999", text)
+        self.assertNotIn("out-0000.pdf", text)
+        self.assertIn("Result note", text)
+        self.assertIn("Retry failed items", text)
+
+    def test_closed_window_discards_pending_passive_callbacks(self):
+        from threading import Event
+
+        started, release, finished = Event(), Event(), Event()
+        self.addCleanup(release.set)
+        deliveries = []
+
+        def task():
+            started.set()
+            self.assertTrue(release.wait(8))
+            finished.set()
+            return "running"
+
+        self.window.run_background("shutdown-test", task, deliveries.append)
+        self.assertTrue(started.wait(2))
+        self.window.run_background("shutdown-test", lambda: deliveries.append("queued"), deliveries.append)
+        self.window.close()
+        self.wait(lambda: self.window._bg_closed)
+        release.set()
+        self.wait(finished.is_set)
+        self.assertEqual(deliveries, [])

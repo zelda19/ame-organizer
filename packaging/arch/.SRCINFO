@@ -31,6 +31,6 @@ pkgbase = ame-toolkit
 	optdepends = ffmpeg: extract audio, compress video and export GIFs
 	optdepends = qpdf: password-protect and unlock PDFs with AES-256
 	source = ame-toolkit-2.2.0.tar.gz
-	sha256sums = df7ae79d25e7f87be2407c77a9d5e54e00f5ea5ebe4a67b9f5d6b2e2565958a1
+	sha256sums = 2f9c5acc9fadd7996b384dd69d631a7d2e7fd67dca77ffe5535633b3eee236fe
 
 pkgname = ame-toolkit
