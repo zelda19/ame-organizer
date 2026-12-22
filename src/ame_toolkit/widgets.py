@@ -148,9 +148,11 @@ def result_card(
     title: str | None = None,
     before_bytes: int | None = None,
     after_bytes: int | None = None,
+    is_dir: bool | None = None,
     next_steps=(),
 ):
-    is_dir = path.is_dir()
+    if is_dir is None:
+        is_dir = path.is_dir()
     card = vertical(10)
     card.add_css_class("wb-panel")
     card.add_css_class("result-card")

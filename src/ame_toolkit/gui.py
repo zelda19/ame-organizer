@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -109,6 +110,11 @@ class Window(Adw.ApplicationWindow):
         if not is_test:
             self.maximize()
         self.job = None
+        self._bg_executor: ThreadPoolExecutor | None = None
+        self._bg_tokens: dict[str, int] = {}
+        self._bg_running: set[str] = set()
+        self._bg_pending: dict[str, tuple[int, object, object, object | None]] = {}
+        self._bg_closed = False
         self._selection_dialog = None
         self._progress_timer = None
         self._pending_nav_handler = None
@@ -355,6 +361,19 @@ class Window(Adw.ApplicationWindow):
             self._progress_timer = None
 
     def _cleanup(self, *_):
+        if self._bg_closed:
+            return
+        self._bg_closed = True
+        if self.job:
+            self.job.cancelled.set()
+        if jobs := self.pages.get("Job Tracker"):
+            jobs.leave()
+        self._bg_tokens.clear()
+        self._bg_pending.clear()
+        self._bg_running.clear()
+        if self._bg_executor is not None:
+            self._bg_executor.shutdown(wait=False)
+            self._bg_executor = None
         self._stop_progress_timer()
         if self._pending_nav_handler:
             self.stack.disconnect(self._pending_nav_handler)
@@ -366,6 +385,10 @@ class Window(Adw.ApplicationWindow):
             self._style_manager.disconnect(self._style_handler)
             self._style_handler = None
         self.drive_monitor.close()
+
+    def destroy(self):
+        self._cleanup()
+        super().destroy()
 
     def _on_window_key(self, _ctrl, keyval, _keycode, state):
         if not (state & Gdk.ModifierType.CONTROL_MASK) or keyval not in (Gdk.KEY_v, Gdk.KEY_V):
@@ -797,49 +820,84 @@ class Window(Adw.ApplicationWindow):
             item.add_prefix(Gtk.Image(icon_name=f"{spec.icon}-symbolic", css_classes=["accent"]))
             return item
 
-        def populate(*_):
-            from .core.workflows import list_workflows, symbolic_icon
+        from .core.workflows import list_workflows, symbolic_icon
 
-            while child := results.get_first_child():
-                results.remove(child)
+        try:
+            workflows = list_workflows()
+        except (OSError, ValueError):
+            workflows = ()
+
+        recent_ids = tuple(dict.fromkeys(self.settings.recent_tools))
+        recent_rows: list[tuple[str, Adw.ActionRow]] = []
+        for rid in recent_ids:
+            spec = self._sub_tool_map.get(rid) or self._tool_map.get(rid)
+            if spec:
+                item = make_row(spec, recent=True)
+                results.append(item)
+                recent_rows.append((rid, item))
+
+        all_catalog = self.search_palette("")
+        catalog_map: dict[str, Adw.ActionRow] = {}
+        for spec in all_catalog:
+            item = make_row(spec)
+            results.append(item)
+            catalog_map[spec.id] = item
+
+        workflow_rows: list[tuple[str, Adw.ActionRow]] = []
+        for wf in workflows:
+            item = Adw.ActionRow(use_markup=False, activatable=True)
+            item.set_title(wf.name)
+            kind = "Built-in workflow" if wf.builtin else "Saved workflow"
+            item.set_subtitle(f"{kind}  ·  {wf.description}")
+            item.set_name(f"workflow:{wf.id}")
+            item.add_prefix(Gtk.Image(icon_name=symbolic_icon(wf.icon), css_classes=["accent"]))
+            results.append(item)
+            haystack = " ".join((wf.name, wf.description, *(s.op for s in wf.steps))).casefold()
+            workflow_rows.append((haystack, item))
+
+        current_order: list[Adw.ActionRow] = []
+        ranks: dict[Adw.ActionRow, int] = {}
+        results.set_filter_func(lambda row: row in ranks)
+        results.set_sort_func(lambda a, b: ranks.get(a, len(ranks)) - ranks.get(b, len(ranks)))
+
+        def populate(*_):
+            nonlocal current_order, ranks
             query = search.get_text().strip()
             terms = query.casefold().split()
-            seen = set()
-            if not query and self.settings.recent_tools:
-                for rid in self.settings.recent_tools:
-                    spec = self._sub_tool_map.get(rid) or self._tool_map.get(rid)
-                    if spec and rid not in seen:
-                        results.append(make_row(spec, recent=True))
-                        seen.add(rid)
-            matches = self.search_palette(query)
-            for spec in matches:
-                if spec.id not in seen:
-                    results.append(make_row(spec))
-            try:
-                workflows = list_workflows()
-            except (OSError, ValueError):
-                workflows = ()
-            for wf in workflows:
-                haystack = " ".join((wf.name, wf.description, *(s.op for s in wf.steps))).casefold()
+            desired: list[Adw.ActionRow] = []
+            seen: set[str] = set()
+            if not query and recent_rows:
+                for rid, item in recent_rows:
+                    desired.append(item)
+                    seen.add(rid)
+            for spec in self.search_palette(query):
+                if spec.id not in seen and spec.id in catalog_map:
+                    desired.append(catalog_map[spec.id])
+            for haystack, item in workflow_rows:
                 if not terms or all(term in haystack for term in terms):
-                    item = Adw.ActionRow(use_markup=False, activatable=True)
-                    item.set_title(wf.name)
-                    kind = "Built-in workflow" if wf.builtin else "Saved workflow"
-                    item.set_subtitle(f"{kind}  ·  {wf.description}")
-                    item.set_name(f"workflow:{wf.id}")
-                    item.add_prefix(Gtk.Image(icon_name=symbolic_icon(wf.icon), css_classes=["accent"]))
-                    results.append(item)
-            if first := results.get_row_at_index(0):
-                results.select_row(first)
+                    desired.append(item)
+            if desired != current_order:
+                current_order = desired
+                ranks = {row: index for index, row in enumerate(desired)}
+                results.invalidate_filter()
+                results.invalidate_sort()
+            if current_order:
+                results.select_row(current_order[0])
+            else:
+                results.unselect_all()
 
         def move_selection(delta):
+            items = current_order
+            if not items:
+                return False
             current = results.get_selected_row()
-            idx = (current.get_index() if current else -1) + delta
-            target = results.get_row_at_index(max(0, idx))
-            if target is not None:
-                results.select_row(target)
-                return True
-            return False
+            try:
+                cur_idx = items.index(current) if current is not None else -1
+            except ValueError:
+                cur_idx = -1
+            idx = max(0, min(len(items) - 1, cur_idx + delta))
+            results.select_row(items[idx])
+            return True
 
         def on_key(_, keyval, _keycode, _state):
             if keyval == Gdk.KEY_Down:
@@ -876,6 +934,13 @@ class Window(Adw.ApplicationWindow):
         if self.job or self.get_visible_dialog():
             return
         previous = self.stack.get_visible_child_name()
+        if previous and previous != name:
+            if previous == "Home":
+                self.pages["Home"].invalidate_overview()
+            elif previous == "Workflows":
+                self.pages["Workflows"].leave()
+            elif previous == "Job Tracker":
+                self.pages["Job Tracker"].leave()
         self.nav.unselect_all()
         self.tools_nav.unselect_all()
         self.footer.unselect_all()
@@ -954,6 +1019,10 @@ class Window(Adw.ApplicationWindow):
             self.cancel()
             self.toast("Stopping safely. Close again when the operation finishes.")
             return True
+        if (jobs := self.pages.get("Job Tracker")) and jobs._export_in_progress:
+            self.toast("Wait for the export to finish before closing.")
+            return True
+        self._cleanup()
         return False
 
     def cancel(self):
@@ -962,6 +1031,62 @@ class Window(Adw.ApplicationWindow):
             self._stop_progress_timer()
             self.stop.set_sensitive(False)
             self.progress.set_text("Stopping safely…")
+
+    def invalidate_background(self, key: str) -> None:
+        if self._bg_closed:
+            return
+        self._bg_tokens[key] = self._bg_tokens.get(key, 0) + 1
+        self._bg_pending.pop(key, None)
+
+    def _submit_bg(self, key: str, token: int, task, finish, on_error, *, accepted_write=False) -> None:
+        if self._bg_closed:
+            return
+        if self._bg_executor is None:
+            self._bg_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ame-bg")
+        self._bg_running.add(key)
+
+        def deliver(value, error):
+            if self._bg_closed:
+                return False
+            self._bg_running.discard(key)
+            pending = self._bg_pending.pop(key, None)
+            if pending is not None:
+                p_token, p_task, p_finish, p_on_error = pending
+                self._submit_bg(key, p_token, p_task, p_finish, p_on_error)
+            if self._bg_tokens.get(key) != token:
+                return False
+            if error is not None:
+                if on_error is not None:
+                    on_error(error)
+            else:
+                finish(value)
+            return False
+
+        def worker():
+            if not accepted_write and (self._bg_closed or self._bg_tokens.get(key) != token):
+                GLib.idle_add(deliver, None, None)
+                return
+            try:
+                value = task()
+            except Exception as error:
+                GLib.idle_add(deliver, None, error)
+            else:
+                GLib.idle_add(deliver, value, None)
+
+        self._bg_executor.submit(worker)
+
+    def run_background(self, key: str, task, finish, on_error=None, *, accepted_write=False) -> int:
+        if self._bg_closed:
+            return 0
+        token = self._bg_tokens.get(key, 0) + 1
+        self._bg_tokens[key] = token
+        if key in self._bg_running:
+            if accepted_write:
+                raise RuntimeError(f"Write already in progress: {key}")
+            self._bg_pending[key] = (token, task, finish, on_error)
+            return token
+        self._submit_bg(key, token, task, finish, on_error, accepted_write=accepted_write)
+        return token
 
     def work(self, title, task, finish, *, on_stop=None):
         if self.job:
@@ -980,7 +1105,7 @@ class Window(Adw.ApplicationWindow):
 
         def update(message):
             nonlocal current_label
-            if self.job is job and not job.cancelled.is_set():
+            if not self._bg_closed and self.job is job and not job.cancelled.is_set():
                 current_label = message
                 elapsed = monotonic() - started
                 self.progress.set_text(f"{current_label} · {elapsed:.1f}s")
@@ -1000,6 +1125,8 @@ class Window(Adw.ApplicationWindow):
         def complete(value, problem):
             self._stop_progress_timer()
             self.job = None
+            if self._bg_closed:
+                return False
             self.spinner.set_spinning(False)
             self.content_view.set_reveal_bottom_bars(False)
             self.nav.set_sensitive(True)
@@ -1015,6 +1142,8 @@ class Window(Adw.ApplicationWindow):
                 self.error(str(problem))
             else:
                 finish(value)
+            if self.stack.get_visible_child_name() == "Home":
+                self.pages["Home"].refresh_overview()
 
         def worker():
             try:
@@ -1024,6 +1153,8 @@ class Window(Adw.ApplicationWindow):
             else:
                 GLib.idle_add(complete, value, None)
 
+        if self.stack.get_visible_child_name() == "Home":
+            self.pages["Home"].invalidate_overview()
         self.job = job = Job(progress)
         self.progress.set_text(title)
         self._stop_progress_timer()

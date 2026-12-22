@@ -230,7 +230,7 @@ def undo_entries(history):
     """).fetchall()
 
 
-def plan_undo(job: Job | None = None) -> tuple[Restore, ...]:
+def plan_undo(job: Job | None = None, *, expected_batch: str | None = None) -> tuple[Restore, ...]:
     job = job or Job()
     path = history_path()
     check_directory(path.parent)
@@ -238,6 +238,8 @@ def plan_undo(job: Job | None = None) -> tuple[Restore, ...]:
         return ()
     with closing(open_history(path, readonly=True)) as history:
         entries = undo_entries(history)
+    if expected_batch is not None and (not entries or entries[0]["batch"] != expected_batch):
+        raise ValueError("Activity changed. Review the latest file batch before undoing.")
     plan = []
     for entry in entries:
         job.step(len(plan), len(entries), Path(entry["destination"]))
@@ -266,11 +268,12 @@ def _restore_files(plan, job, completed):
             record_state(history, move.entry_id, "undone")
 
 
-def undo_moves(plan: tuple[Restore, ...], job: Job | None = None) -> MoveResult:
-    return _execute(plan, job or Job(), kind="undo")
+def undo_moves(plan: tuple[Restore, ...], job: Job | None = None, *,
+               expected_batch: str | None = None) -> MoveResult:
+    return _execute(plan, job or Job(), kind="undo", expected_batch=expected_batch)
 
 
-def _execute(plan, job: Job, *, kind: str) -> MoveResult:
+def _execute(plan, job: Job, *, kind: str, expected_batch: str | None = None) -> MoveResult:
     if not plan:
         return MoveResult(())
     undo = kind == "undo"
@@ -282,6 +285,10 @@ def _execute(plan, job: Job, *, kind: str) -> MoveResult:
         with writer():
             try:
                 if undo:
+                    if expected_batch is not None:
+                        latest = latest_batch()
+                        if latest is None or latest.batch != expected_batch or batch != expected_batch:
+                            raise ValueError("Activity changed. Review the latest file batch before undoing.")
                     _restore_files(plan, job, completed)
                 else:
                     _move_files(plan, batch, job, completed)

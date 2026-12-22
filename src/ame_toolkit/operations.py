@@ -4,7 +4,7 @@ from gi.repository import Adw, Gio, GLib, Gtk
 
 from .core.backup import apply_backup, destination_id, plan_backup
 from .core.inspect import format_count, format_size
-from .core.organizer import Restore, apply_moves, plan_moves, plan_undo, undo_moves
+from .core.organizer import Restore, apply_moves, latest_batch, plan_moves, plan_undo, undo_moves
 from .core.storage import mount_ids, split_drives
 from .widgets import (
     Page, actions, button, clear, drive_icon, drive_status, empty_state, file_icon,
@@ -72,10 +72,23 @@ class BatchSelection:
 
 
 class BatchPage(Page):
-    def undo(self):
-        self.window.work("Checking file history", plan_undo, self.confirm_undo)
+    def undo(self, *, expected_batch: str | None = None):
+        def prepare(job):
+            if expected_batch is None:
+                return plan_undo(job)
+            batch = latest_batch()
+            if batch and batch.batch == expected_batch and (batch.moved or batch.pending):
+                plan = plan_undo(job, expected_batch=expected_batch)
+                if latest_batch() == batch:
+                    return plan
+            raise ValueError("Activity changed. Review the latest file batch before undoing.")
 
-    def confirm_undo(self, plan):
+        self.window.work(
+            "Checking file history", prepare,
+            lambda plan: self.confirm_undo(plan, expected_batch=expected_batch),
+        )
+
+    def confirm_undo(self, plan, *, expected_batch=None):
         if not plan:
             self.window.toast("No cleanup or rename to undo.")
             return
@@ -84,7 +97,19 @@ class BatchPage(Page):
                                     hscrollbar_policy=Gtk.PolicyType.NEVER)
 
         def restore():
-            self.execute(plan, undo_moves, "Restoring files", "restored")
+            if expected_batch is None:
+                self.execute(plan, undo_moves, "Restoring files", "restored")
+                return
+
+            def finished(result):
+                self.finished(result, "restored")
+                if result.error or result.warning:
+                    self.window.error("\n".join(filter(None, (result.error, result.warning))))
+                else:
+                    self.window.toast(f"{format_count(len(result.completed))} restored.")
+
+            self.window.work("Restoring files",
+                             lambda job: undo_moves(plan, job, expected_batch=expected_batch), finished)
 
         self.window.confirm("Undo last file batch?", f"Restore the original paths for {format_count(len(plan))}.",
                             "Restore", restore, scroll)

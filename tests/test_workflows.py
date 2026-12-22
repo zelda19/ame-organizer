@@ -409,6 +409,88 @@ class WorkflowTests(TemporaryHome):
         self.assertEqual(len(res_clip.outputs), 1)
         self.assertEqual(res_clip.before_bytes[res_clip.outputs[0]], 8000)
 
+    def test_plan_workflow_collision_order_gaps_stems_symlinks_and_linear_probes(self):
+        dest = self.home / "out_collisions"
+        dest.mkdir()
+        sources = []
+        for i in range(300):
+            d = self.home / "src_col" / f"d{i:03d}"
+            d.mkdir(parents=True)
+            p = d / "resume.docx"
+            p.write_bytes(b"orig")
+            sources.append(p)
+        wf = workflows.Workflow(
+            id="one-office",
+            name="One Office",
+            description="Single office_to_pdf step",
+            steps=(workflows.WorkflowStep(op="office_to_pdf", params={}),),
+        )
+
+        probes = 0
+        orig_exists = Path.exists
+        orig_is_symlink = Path.is_symlink
+
+        def count_exists(self_path):
+            nonlocal probes
+            probes += 1
+            return orig_exists(self_path)
+
+        def count_is_symlink(self_path):
+            nonlocal probes
+            probes += 1
+            return orig_is_symlink(self_path)
+
+        with patch.object(Path, "exists", count_exists), patch.object(Path, "is_symlink", count_is_symlink):
+            plan = workflows.plan_workflow(wf, sources, output_dir=dest)
+        expected = [dest / "resume.pdf", *(dest / f"resume-{i}.pdf" for i in range(1, 300))]
+        self.assertEqual(list(plan[0].outputs), expected)
+        self.assertLessEqual(probes, 600)
+
+        # Pre-existing gap, dangling symlink, and literal stem collision
+        gap_dest = self.home / "out_gap"
+        gap_dest.mkdir()
+        (gap_dest / "resume.pdf").write_bytes(b"existing")
+        (gap_dest / "resume-2.pdf").symlink_to(gap_dest / "missing-target")
+        lit_dir = self.home / "lit"
+        lit_dir.mkdir()
+        lit_1 = lit_dir / "resume-1.docx"
+        lit_1.write_bytes(b"lit1")
+        mixed = [lit_1, sources[0], sources[1], sources[2]]
+        plan2 = workflows.plan_workflow(wf, mixed, output_dir=gap_dest)
+        self.assertEqual(
+            [p.name for p in plan2[0].outputs],
+            ["resume-1.pdf", "resume-3.pdf", "resume-4.pdf", "resume-5.pdf"],
+        )
+        # Original files untouched
+        for p in mixed:
+            self.assertEqual(p.read_bytes(), b"lit1" if p == lit_1 else b"orig")
+
+    def test_publish_temp_to_dest_handles_race_without_overwrite(self):
+        dest = self.home / "race_out"
+        dest.mkdir()
+        src = self.home / "staged_src.pdf"
+        src.write_bytes(b"new-content")
+        reserver = workflows._NameReserver()
+
+        orig_publish = workflows.publish_new
+        calls = 0
+
+        def racing_publish(staged, target):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                # Simulate another process creating the file right before renameat2.
+                target.write_bytes(b"winner")
+                raise ValueError(f"Output already exists: {target}")
+            return orig_publish(staged, target)
+
+        with patch.object(workflows, "publish_new", side_effect=racing_publish):
+            published = workflows._publish_temp_to_dest(src, dest, reserver)
+        self.assertEqual((dest / "staged_src.pdf").read_bytes(), b"winner")
+        self.assertEqual(published, dest / "staged_src-1.pdf")
+        self.assertEqual(published.read_bytes(), b"new-content")
+        self.assertEqual(calls, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

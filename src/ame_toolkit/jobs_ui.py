@@ -79,8 +79,11 @@ def _panel(title: str) -> tuple[Gtk.Box, Gtk.Box]:
     return card, content
 
 
-def _scroll(child):
-    return Gtk.ScrolledWindow(child=child, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+def _scroll(child, *, min_content_height=-1):
+    return Gtk.ScrolledWindow(
+        child=child, hscrollbar_policy=Gtk.PolicyType.NEVER,
+        min_content_height=min_content_height, vexpand=True,
+    )
 
 
 class _JobListItem(GObject.Object):
@@ -145,6 +148,17 @@ class _JobList(Gtk.GridView):
             end += 1
         if len(old) - end > start or len(items) - end > start:
             self.store.splice(start, len(old) - start - end, items[start:len(items) - end])
+
+    def update_at(self, index: int, key):
+        if 0 <= index < self.store.get_n_items():
+            old_item = self.store.get_item(index)
+            old_key = (old_item.kind, old_item.value)
+            if old_key == key:
+                return
+            self.entries.pop(old_key, None)
+            item = _JobListItem(*key)
+            self.entries[key] = item
+            self.store.splice(index, 1, [item])
 
 
 def _ellipsized_dropdown(options: tuple[str, ...], *, tooltip: str, label_text: str, max_chars: int = 18) -> Gtk.DropDown:
@@ -319,7 +333,7 @@ def _entry_row(title: str, value: str = "") -> Adw.EntryRow:
 class JobTracker(Page):
     def __init__(self, window):
         super().__init__(window)
-        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER)
+        self.get_child().set_scroll_to_focus(True)
         self.add_css_class("job-page")
         self.body.set_spacing(8)
         self.body.set_margin_start(12)
@@ -328,7 +342,6 @@ class JobTracker(Page):
         self.body.set_margin_bottom(8)
 
         self.apps: tuple[jt.Application, ...] = ()
-        self.events: tuple[jt.JobEvent, ...] = ()
         self._filtered_apps: tuple[jt.Application, ...] = ()
         self._active_filter = "Active"
         self._filter_buttons: dict[str, Gtk.ToggleButton] = {}
@@ -348,7 +361,16 @@ class JobTracker(Page):
         self._today_override: date | None = None
         self._cached_stats: jt.JobStats | None = None
         self._stats_dirty = True
+        self._followups_dirty = True
+        self._filter_dirty = True
+        self._data_revision = 0
+        self._read_settings = None
+        self._read_stamp = None
+        self._date_timer: int | None = None
+        self._cached_flags: tuple[jt.FollowUpFlag, ...] = ()
         self._flags_by_id: dict[int, jt.FollowUpFlag] = {}
+        self._page_row_index: dict[int, int] = {}
+        self._export_in_progress = False
         self._restoring_thresholds = False
         self._search_timer: int | None = None
         self._enter_handler: int | None = None
@@ -373,6 +395,10 @@ class JobTracker(Page):
             self.summary_btns[key] = btn
             self.summary_strip.append(btn)
         header_left.append(self.summary_strip)
+        self._load_spinner = Gtk.Spinner(
+            tooltip_text="Refreshing applications", valign=Gtk.Align.CENTER, halign=Gtk.Align.START,
+        )
+        self.summary_strip.append(self._load_spinner)
         header.append(header_left)
 
         add_btn = Gtk.Button(label="+ Add Application", css_classes=["wb-btn-amber", "job-header-btn"], valign=Gtk.Align.CENTER)
@@ -391,6 +417,7 @@ class JobTracker(Page):
         # Tabs with crisp CROSSFADE (~110ms)
         self.views = Gtk.Stack(
             vexpand=True,
+            vhomogeneous=False,
             transition_duration=110,
             transition_type=Gtk.StackTransitionType.CROSSFADE,
         )
@@ -445,7 +472,8 @@ class JobTracker(Page):
         finally:
             self._syncing_filter = False
         self._current_page = 0
-        self._render_pipeline_list()
+        self._filter_dirty = True
+        self._render_pipeline_list(refilter=True)
 
     def _applied_days(self) -> int:
         return self.window.settings.job_ghost_applied_days
@@ -535,7 +563,8 @@ class JobTracker(Page):
         )
 
         self.pipeline_list = _JobList(self._make_app_row, self._bind_app_row)
-        self.pipeline_scroll = _scroll(self.pipeline_list)
+        # Leave room to use the list when the wrapping controls make the page scroll.
+        self.pipeline_scroll = _scroll(self.pipeline_list, min_content_height=120)
         self.pipeline_scroll.add_css_class("job-list-scroll")
         self.pipeline_scroll.get_vadjustment().connect("value-changed", self._on_pipeline_scrolled)
         left_pane.append(self.pipeline_scroll)
@@ -588,7 +617,8 @@ class JobTracker(Page):
         self.inspector_pane.set_vexpand(True)
         self.inspector_pane.set_visible(False)
         self.inspector_pane.add_css_class("job-inspector-pane")
-        self.inspector_scroll = _scroll(vertical(10))
+        self.inspector_viewport = Gtk.Viewport()
+        self.inspector_scroll = _scroll(self.inspector_viewport)
         self.inspector_pane.append(self.inspector_scroll)
         split.append(self.inspector_pane)
 
@@ -637,7 +667,7 @@ class JobTracker(Page):
         self.overdue_empty = label("No overdue follow-ups right now.", "hint", "caption")
         self.ghost_empty = label("No silent applications above your threshold.", "hint", "caption")
         self.followup_list = _JobList(self._make_followup_row, self._bind_followup_row)
-        return _scroll(self.followup_list)
+        return _scroll(self.followup_list, min_content_height=120)
 
     def _build_stats(self) -> Gtk.Widget:
         box = vertical(14)
@@ -690,9 +720,10 @@ class JobTracker(Page):
 
         box.set_margin_end(4)
         box.set_margin_bottom(12)
-        return _scroll(box)
+        return _scroll(box, min_content_height=120)
 
     def _on_destroy(self, *_):
+        self.leave()
         if self._layout_sync_idle is not None:
             GLib.source_remove(self._layout_sync_idle)
             self._layout_sync_idle = None
@@ -751,12 +782,12 @@ class JobTracker(Page):
         visible = self._current_page_apps()
         if not visible:
             return
-        ids = [a.id for a in visible]
-        if self._selected_app_id in ids:
-            idx = ids.index(self._selected_app_id) + delta
+        current_index = self._page_row_index.get(self._selected_app_id)
+        if current_index is not None:
+            idx = current_index + delta
         else:
-            idx = 0 if delta >= 0 else len(ids) - 1
-        idx = max(0, min(len(ids) - 1, idx))
+            idx = 0 if delta >= 0 else len(visible) - 1
+        idx = max(0, min(len(visible) - 1, idx))
         target = visible[idx]
         self._select_application(target, open_modal_if_narrow=False)
         self.pipeline_list.scroll_to(idx, Gtk.ListScrollFlags.NONE, None)
@@ -767,8 +798,7 @@ class JobTracker(Page):
 
     def _sync_inspector_mode(self):
         if not self._is_wide():
-            if self.inspector_pane.get_visible():
-                self.inspector_pane.set_visible(False)
+            self.inspector_pane.set_visible(False)
         elif (
             self._selected_app_id is not None
             and not self.inspector_pane.get_visible()
@@ -779,24 +809,64 @@ class JobTracker(Page):
                 self._show_inspector(current)
 
     def close_inspector(self):
+        prev_id = self._selected_app_id
         self._selected_app_id = None
         self.inspector_pane.set_visible(False)
-        self._render_pipeline_list()
+        self.window.invalidate_background("jobs-timeline")
+        self.inspector_viewport.set_child(None)
+        self._update_selection_rows(prev_id, None)
+
+    def _update_selection_rows(self, prev_id: int | None, new_id: int | None):
+        mode = "compact" if self._compact_mode else "comfortable"
+        for app_id, selected in ((prev_id, False), (new_id, True)):
+            if app_id is None:
+                continue
+            row_idx = self._page_row_index.get(app_id)
+            flag = self._flags_by_id.get(app_id)
+            if row_idx is not None and flag is not None:
+                self.pipeline_list.update_at(row_idx, (mode, (flag, selected)))
 
     def _select_application(self, app: jt.Application, *, open_modal_if_narrow: bool = True):
+        prev_id = self._selected_app_id
         self._selected_app_id = app.id
         if self._is_wide():
             self._show_inspector(app)
-            self._render_pipeline_list()
-        elif open_modal_if_narrow:
-            self.open_detail_dialog(app)
+            self._update_selection_rows(prev_id, app.id)
         else:
-            self._render_pipeline_list()
+            if prev_id != app.id:
+                self.window.invalidate_background("jobs-timeline")
+                self.inspector_viewport.set_child(None)
+            self._update_selection_rows(prev_id, app.id)
+            if open_modal_if_narrow:
+                self.open_detail_dialog(app)
 
     def _show_inspector(self, app: jt.Application):
+        previous = self.inspector_viewport.get_child()
+        flag = self._flags_by_id.get(app.id)
+        ghosted = bool(flag and flag.likely_ghosted)
+        if previous is not None and previous.application().id == app.id:
+            old_app = previous.application()
+            if replace(old_app, follow_up_at=app.follow_up_at, updated_ns=app.updated_ns) == app \
+                    and previous.ghosted == ghosted:
+                previous.update_application(app)
+                self.inspector_pane.set_visible(True)
+                return
+            draft = previous.note_entry.get_text()
+            root = previous.get_root()
+            focus = root.get_focus() if root else None
+            editing = focus is previous.note_entry or (
+                focus is not None and focus.is_ancestor(previous.note_entry)
+            )
+            offset = self.inspector_scroll.get_vadjustment().get_value()
+        else:
+            draft, editing, offset = "", False, 0
         body = self._build_detail_body(app, on_close=self.close_inspector, in_dialog=False)
-        self.inspector_scroll.set_child(body)
+        self.inspector_viewport.set_child(body)
         self.inspector_pane.set_visible(True)
+        body.note_entry.set_text(draft)
+        if editing:
+            body.note_entry.grab_focus()
+        self.inspector_scroll.get_vadjustment().set_value(offset)
 
     def _on_search_changed(self, *_):
         if self._search_timer is not None:
@@ -805,26 +875,32 @@ class JobTracker(Page):
         def run():
             self._search_timer = None
             self._current_page = 0
-            self._render_pipeline_list()
+            self._filter_dirty = True
+            self._render_pipeline_list(refilter=True)
             return False
 
         self._search_timer = GLib.timeout_add(100, run)
 
     def _on_view_changed(self, *_):
-        if self.views.get_visible_child_name() == "stats" and self._stats_dirty:
-            self._refresh_stats()
-
-    def _refresh_stats(self):
-        stats = jt.compute_stats(
-            self.apps, self.events, today=self._ref_today(),
-            applied_days=self._applied_days(), interview_days=self._interview_days(),
-        )
-        if stats != self._cached_stats:
-            self._render_stats(stats)
-            self._cached_stats = stats
-        self._stats_dirty = False
+        view = self.views.get_visible_child_name()
+        if view == "followups" and self._followups_dirty:
+            self._render_followups(self._cached_flags)
+            self._followups_dirty = False
+        try:
+            needs_read = self._read_stamp != jt.database_stamp()
+        except OSError:
+            needs_read = True
+        if needs_read or self._read_settings != self._snapshot_settings() or (view == "stats" and self._stats_dirty):
+            self.reload()
 
     def enter(self):
+        if self._date_timer is None:
+            def check_date():
+                if self._read_settings is not None and self._read_settings != self._snapshot_settings():
+                    self.reload()
+                return GLib.SOURCE_CONTINUE
+
+            self._date_timer = GLib.timeout_add_seconds(30, check_date)
         if self._enter_handler is not None:
             self.window.stack.disconnect(self._enter_handler)
             self._enter_handler = None
@@ -835,29 +911,97 @@ class JobTracker(Page):
                 if self._enter_handler is not None:
                     stack.disconnect(self._enter_handler)
                     self._enter_handler = None
-                self.reload()
+                if stack.get_visible_child_name() == "Job Tracker":
+                    self.reload()
 
             self._enter_handler = self.window.stack.connect("notify::transition-running", after_nav)
             return
         self.reload()
 
-    def reload(self, *, refresh_inspector: bool = True):
-        """Read-only load from SQLite. Creates no database file when empty."""
-        try:
-            self.apps, self.events = jt.read_snapshot()
-        except (sqlite3.Error, OSError, ValueError) as error:
+    def leave(self):
+        self._load_spinner.stop()
+        self.window.invalidate_background("jobs-reload")
+        self.window.invalidate_background("jobs-timeline")
+        self.window.invalidate_background("jobs-import-preview")
+        if body := self.inspector_viewport.get_child():
+            body.cancel_timeline()
+        if self._enter_handler is not None:
+            self.window.stack.disconnect(self._enter_handler)
+            self._enter_handler = None
+        if self._date_timer is not None:
+            GLib.source_remove(self._date_timer)
+            self._date_timer = None
+
+    def _snapshot_settings(self):
+        return self._ref_today(), self._applied_days(), self._interview_days()
+
+    def reload(self):
+        """Serialize view reads; a later request supersedes any earlier snapshot."""
+        prefs = self._snapshot_settings()
+        ref, applied_days, interview_days = prefs
+        include_stats = self.views.get_visible_child_name() == "stats"
+        old_flags = self._cached_flags
+
+        def load_task():
+            stamp = jt.database_stamp()
+            apps, events = jt.read_snapshot() if include_stats else (jt.list_applications(), ())
+            flags = jt.detect_followups(
+                apps, today=ref, applied_days=applied_days, interview_days=interview_days
+            )
+            stats = jt.compute_stats(
+                apps, events, today=ref, applied_days=applied_days, interview_days=interview_days
+            ) if include_stats else None
+            by_id = {flag.application.id: flag for flag in flags}
+            return stamp, apps, flags, by_id, flags != old_flags, stats
+
+        def loaded(result):
+            stamp, apps, flags, by_id, changed, stats = result
+            try:
+                current_stamp = jt.database_stamp()
+            except OSError as error:
+                failed(error)
+                return
+            if prefs != self._snapshot_settings() or stamp != current_stamp:
+                self.reload()
+                return
+            first_read = self._data_revision == 0
+            self._data_revision += 1
+            self._load_spinner.stop()
+            self._read_settings = prefs
+            if self._read_stamp != stamp:
+                self._read_stamp = stamp
+                self._stats_dirty = True
+            if first_read or changed:
+                self.apps = apps
+                self._cached_flags = flags
+                self._flags_by_id = by_id
+                self._selected_followups.intersection_update(by_id)
+                self._render_summary_and_filters(flags)
+                self._render_pipeline_list()
+                self._followups_dirty = True
+                self._stats_dirty = True
+            if self._followups_dirty and self.views.get_visible_child_name() == "followups":
+                self._render_followups(self._cached_flags)
+                self._followups_dirty = False
+            if stats is not None:
+                if stats != self._cached_stats:
+                    self._render_stats(stats)
+                    self._cached_stats = stats
+                self._stats_dirty = False
+            if self._selected_app_id is not None:
+                flag = by_id.get(self._selected_app_id)
+                if flag is None:
+                    self.close_inspector()
+                elif self._is_wide():
+                    self._show_inspector(flag.application)
+                    self.inspector_viewport.get_child().load_timeline()
+
+        def failed(error):
+            self._load_spinner.stop()
             self.window.error(f"Could not read job tracker data.\n{error}")
-            return
-        valid_ids = {a.id for a in self.apps}
-        self._selected_followups &= valid_ids
-        if self._selected_app_id is not None and self._selected_app_id not in valid_ids:
-            self._selected_app_id = None
-            self.inspector_pane.set_visible(False)
-        self._render_all()
-        if refresh_inspector and self.inspector_pane.get_visible() and self._selected_app_id is not None:
-            current = next((a for a in self.apps if a.id == self._selected_app_id), None)
-            if current is not None:
-                self._show_inspector(current)
+
+        self._load_spinner.start()
+        self.window.run_background("jobs-reload", load_task, loaded, failed)
 
     def _on_platform_changed(self, dropdown, _pspec):
         if self._syncing_dropdowns:
@@ -865,7 +1009,8 @@ class JobTracker(Page):
         idx = dropdown.get_selected()
         self._platform_filter = "" if idx <= 0 else self._platform_options[idx]
         self._current_page = 0
-        self._render_pipeline_list()
+        self._filter_dirty = True
+        self._render_pipeline_list(refilter=True)
 
     def _on_resume_changed(self, dropdown, _pspec):
         if self._syncing_dropdowns:
@@ -873,20 +1018,22 @@ class JobTracker(Page):
         idx = dropdown.get_selected()
         self._resume_filter = "" if idx <= 0 else self._resume_options[idx]
         self._current_page = 0
-        self._render_pipeline_list()
+        self._filter_dirty = True
+        self._render_pipeline_list(refilter=True)
 
     def _on_sort_changed(self, dropdown, _pspec):
         idx = dropdown.get_selected()
         if 0 <= idx < len(SORT_OPTIONS):
             self._sort_key = SORT_OPTIONS[idx][1]
         self._current_page = 0
-        self._render_pipeline_list()
+        self._filter_dirty = True
+        self._render_pipeline_list(refilter=True)
 
     def _on_density_toggled(self, btn):
         self._compact_mode = btn.get_active()
         btn.set_label("Compact" if self._compact_mode else "Comfortable")
         self.pipeline_list.entries.clear()
-        self._render_pipeline_list()
+        self._render_pipeline_list(refilter=False)
 
     def _on_page_size_changed(self, dropdown, _pspec):
         idx = dropdown.get_selected()
@@ -894,11 +1041,11 @@ class JobTracker(Page):
             self._page_size = PAGE_SIZE_OPTIONS[idx][1]
         self._current_page = 0
         self._on_pipeline_scrolled(self.pipeline_scroll.get_vadjustment())
-        self._render_pipeline_list()
+        self._render_pipeline_list(refilter=False)
 
     def _change_page(self, delta: int):
         self._current_page = max(0, self._current_page + delta)
-        self._render_pipeline_list()
+        self._render_pipeline_list(refilter=False)
         self.pipeline_scroll.get_vadjustment().set_value(0)
 
     def _on_filter_toggled(self, btn, name: str):
@@ -915,7 +1062,8 @@ class JobTracker(Page):
         finally:
             self._syncing_filter = False
         self._current_page = 0
-        self._render_pipeline_list()
+        self._filter_dirty = True
+        self._render_pipeline_list(refilter=True)
 
     def _on_threshold_changed(self, _spin):
         if self._restoring_thresholds:
@@ -942,7 +1090,7 @@ class JobTracker(Page):
             self.window.error(f"Could not save thresholds.\n{error}")
             return
         self.window.settings = prefs
-        self._render_all()
+        self.reload()
 
     def _sync_filter_dropdowns(self):
         platforms = sorted(
@@ -975,16 +1123,7 @@ class JobTracker(Page):
         finally:
             self._syncing_dropdowns = False
 
-    def _render_all(self):
-        ref = self._ref_today()
-        applied_days = self._applied_days()
-        interview_days = self._interview_days()
-        flags = jt.detect_followups(
-            self.apps, today=ref, applied_days=applied_days, interview_days=interview_days
-        )
-        self._flags_by_id = {f.application.id: f for f in flags}
-        self.pipeline_list.entries.clear()
-
+    def _render_summary_and_filters(self, flags: tuple[jt.FollowUpFlag, ...]):
         total = len(self.apps)
         active = sum(1 for a in self.apps if a.status in jt.ACTIVE_STATUSES)
         interviews = sum(1 for a in self.apps if a.status == "Interview")
@@ -1013,12 +1152,6 @@ class JobTracker(Page):
             btn.set_label(f"{name} ({counts[name]})")
 
         self._sync_filter_dropdowns()
-        self._render_pipeline_list()
-        self._render_followups(flags)
-        if self.views.get_visible_child_name() == "stats":
-            self._refresh_stats()
-        else:
-            self._stats_dirty = True
 
     def _current_page_apps(self) -> tuple[jt.Application, ...]:
         total = len(self._filtered_apps)
@@ -1030,30 +1163,37 @@ class JobTracker(Page):
             start = self._current_page * self._page_size
         return self._filtered_apps[start:start + self._page_size]
 
-    def _render_pipeline_list(self):
+    def _render_pipeline_list(self, *, refilter: bool = True):
         if not self.apps:
             self._filtered_apps = ()
+            self._filter_dirty = False
+            self._page_row_index = {}
             self.page_info_label.set_text("Showing 0 of 0")
             self.prev_page_btn.set_sensitive(False)
             self.next_page_btn.set_sensitive(False)
             self.pipeline_list.replace([("widget", self.pipeline_empty)], retain_hidden=True)
             return
 
-        filtered = jt.filter_applications(
-            self.apps,
-            status=self._active_filter,
-            platform=self._platform_filter or None,
-            resume_version=self._resume_filter or None,
-            search=self.search_entry.get_text(),
-            sort=self._sort_key,
-            today=self._ref_today(),
-            applied_days=self._applied_days(),
-            interview_days=self._interview_days(),
-            flags=self._flags_by_id,
-        )
-        self._filtered_apps = filtered
+        if refilter or self._filter_dirty:
+            filtered = jt.filter_applications(
+                self.apps,
+                status=self._active_filter,
+                platform=self._platform_filter or None,
+                resume_version=self._resume_filter or None,
+                search=self.search_entry.get_text(),
+                sort=self._sort_key,
+                today=self._ref_today(),
+                applied_days=self._applied_days(),
+                interview_days=self._interview_days(),
+                flags=self._flags_by_id,
+            )
+            self._filtered_apps = filtered
+            self._filter_dirty = False
+        else:
+            filtered = self._filtered_apps
         total = len(filtered)
         if not total:
+            self._page_row_index = {}
             self.page_info_label.set_text("Showing 0 of 0")
             self.prev_page_btn.set_sensitive(False)
             self.next_page_btn.set_sensitive(False)
@@ -1076,6 +1216,7 @@ class JobTracker(Page):
             self.next_page_btn.set_sensitive(False)
 
         mode = "compact" if self._compact_mode else "comfortable"
+        self._page_row_index = {app.id: idx for idx, app in enumerate(page_apps)}
         entries = [(mode, (self._flags_by_id[app.id], app.id == self._selected_app_id)) for app in page_apps]
         self.pipeline_list.replace(entries)
 
@@ -1288,24 +1429,31 @@ class JobTracker(Page):
             body = "All active applications past your ghost threshold will move to Ghosted and record a timeline event."
         if not ids:
             return
+        id_set = set(ids)
 
         def run():
-            previous_snapshots = {
-                a.id: (a.status, a.last_contact_at)
-                for a in self.apps
-                if a.id in ids and a.status != "Ghosted"
-            }
-            try:
-                jt.mark_status_batch(ids, "Ghosted", detail="Marked Ghosted via batch triage", today=self._ref_today())
-            except (sqlite3.Error, OSError, ValueError) as error:
-                self.window.error(str(error))
-                return
-            self._selected_followups.difference_update(ids)
-            self._toast_with_undo(
-                f"Marked {len(ids)} application(s) as Ghosted.",
-                lambda prev=previous_snapshots: self._undo_statuses(prev),
-            )
-            self.reload()
+            today = self._ref_today()
+
+            def update(job):
+                previous = {
+                    a.id: (a.status, a.last_contact_at)
+                    for a in jt.list_applications()
+                    if a.id in id_set and a.status != "Ghosted"
+                }
+                job.check()
+                updated = jt.mark_status_batch(ids, "Ghosted", detail="Marked Ghosted via batch triage", today=today)
+                return len(updated), previous
+
+            def done(result):
+                count, previous = result
+                self._selected_followups.difference_update(ids)
+                self._toast_with_undo(
+                    f"Marked {count} application(s) as Ghosted.",
+                    lambda: self._undo_statuses(previous),
+                )
+                self.reload()
+
+            self.window.work("Updating applications", update, done)
 
         self.window.confirm(heading, body, "Mark Ghosted", run, destructive=True)
 
@@ -1317,20 +1465,34 @@ class JobTracker(Page):
     def _undo_statuses(self, previous_snapshots: dict[int, tuple[str, str]]):
         if not previous_snapshots:
             return
-        try:
+        today = self._ref_today()
+
+        def restore():
             for app_id, (old_status, old_last_contact) in previous_snapshots.items():
                 jt.update_application(
                     app_id,
                     status=old_status,
                     last_contact_at=old_last_contact,
                     status_detail=f"Reverted to {old_status}",
-                    today=self._ref_today(),
+                    today=today,
                 )
+
+        def finished(_=None):
+            self.window.toast("Status change undone.")
+            self.reload()
+
+        if len(previous_snapshots) > 1:
+            self.window.work(
+                "Restoring application stages", lambda job: (job.check(), restore()),
+                finished, on_stop=lambda error: self.reload() if error else None,
+            )
+            return
+        try:
+            restore()
         except (sqlite3.Error, OSError, ValueError) as error:
             self.window.error(str(error))
             return
-        self.window.toast("Status change undone.")
-        self.reload()
+        finished()
 
     def _quick_followup(self, app_id: int, note: str = ""):
         try:
@@ -1342,13 +1504,14 @@ class JobTracker(Page):
         self.reload()
 
     def _quick_status(self, app_id: int, status: str):
-        previous = next(((a.status, a.last_contact_at) for a in self.apps if a.id == app_id), None)
         try:
+            current = jt.get_application(app_id)
             jt.update_status(app_id, status, today=self._ref_today())
         except (sqlite3.Error, OSError, ValueError) as error:
             self.window.error(str(error))
             return
-        if previous and previous[0] != status:
+        if current.status != status:
+            previous = (current.status, current.last_contact_at)
             self._toast_with_undo(
                 f"Status updated to {status}.",
                 lambda aid=app_id, prev=previous: self._undo_statuses({aid: prev}),
@@ -1719,7 +1882,8 @@ class JobTracker(Page):
                 return
             current[0] = updated
             self.window.toast("Follow-up date updated." if new_iso else "Follow-up date cleared.")
-            self.reload(refresh_inspector=False)
+            self.reload()
+            load_timeline()
 
         fu_row_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
         fu_edit_row = Adw.ActionRow(title="Follow-Up Date", use_markup=False)
@@ -1833,35 +1997,93 @@ class JobTracker(Page):
             item.append(detail_lbl)
             tl_events_box.append(item)
 
-        tl_empty_label: list[Gtk.Widget | None] = [None]
-        try:
-            events = jt.list_events(app.id)
-        except (sqlite3.Error, OSError, ValueError) as error:
-            tl_events_box.append(label(f"Could not load timeline: {error}", "hint", "caption"))
-        else:
+        timeline_key = "jobs-dialog-timeline" if in_dialog else "jobs-timeline"
+        cached_events = None
+        requested_stamp = None
+        body.timeline_pending = False
+
+        def render_timeline(events):
+            nonlocal cached_events
+            body.timeline_pending = False
+            if events == cached_events:
+                return
+            cached_events = events
+            clear(tl_events_box)
             if not events:
-                tl_empty_label[0] = label("No events recorded.", "hint", "caption")
-                tl_events_box.append(tl_empty_label[0])
+                tl_events_box.append(label("No events recorded.", "hint", "caption"))
             else:
                 for ev in events:
                     append_event_item(ev)
+
+        def render_timeline_error(error):
+            nonlocal requested_stamp, cached_events
+            requested_stamp = cached_events = None
+            body.timeline_pending = False
+            clear(tl_events_box)
+            tl_events_box.append(label(f"Could not load timeline: {error}", "hint", "caption"))
+
+        def load_timeline():
+            nonlocal requested_stamp
+            try:
+                stamp = jt.database_stamp()
+            except OSError as error:
+                render_timeline_error(error)
+                return
+            if requested_stamp == stamp:
+                return
+            requested_stamp = stamp
+            body.timeline_pending = True
+
+            def loaded(events):
+                try:
+                    current_stamp = jt.database_stamp()
+                except OSError as error:
+                    render_timeline_error(error)
+                    return
+                if current_stamp != stamp:
+                    load_timeline()
+                    return
+                render_timeline(events)
+
+            if cached_events is None:
+                clear(tl_events_box)
+                tl_events_box.append(label("Loading timeline…", "hint", "caption"))
+            self.window.run_background(
+                timeline_key, lambda: jt.list_events(app.id), loaded, render_timeline_error,
+            )
+
+        def cancel_timeline(*_):
+            nonlocal requested_stamp
+            if body.timeline_pending:
+                requested_stamp = None
+                body.timeline_pending = False
+
+        def update_application(updated):
+            if updated.follow_up_at != current[0].follow_up_at:
+                detail_followup_picker.set_iso(updated.follow_up_at)
+            current[0] = updated
+
+        body.application = lambda: current[0]
+        body.update_application = update_application
+        body.ghosted = bool(flag and flag.likely_ghosted)
+        body.note_entry = tl_note_entry
+        body.cancel_timeline = cancel_timeline
+        body.load_timeline = load_timeline
+        load_timeline()
 
         def add_timeline_note(*_):
             note_text = tl_note_entry.get_text().strip()
             if not note_text:
                 return
             try:
-                ev = jt.add_note_event(current[0].id, note_text, today=self._ref_today())
+                jt.add_note_event(current[0].id, note_text, today=self._ref_today())
             except (sqlite3.Error, OSError, ValueError) as error:
                 self.window.error(str(error))
                 return
-            if tl_empty_label[0] is not None:
-                tl_events_box.remove(tl_empty_label[0])
-                tl_empty_label[0] = None
-            append_event_item(ev)
             tl_note_entry.set_text("")
             self.window.toast("Note added to timeline.")
-            self.reload(refresh_inspector=False)
+            self.reload()
+            load_timeline()
 
         tl_note_btn.connect("clicked", add_timeline_note)
         tl_note_entry.connect("activate", add_timeline_note)
@@ -1885,6 +2107,7 @@ class JobTracker(Page):
         hbar.pack_start(del_btn)
         view.add_top_bar(hbar)
         dialog.set_child(view)
+        dialog.connect("closed", lambda *_: self.window.invalidate_background("jobs-dialog-timeline"))
         dialog.present(self.window)
 
     def _open_job_url(self, url: str):
@@ -1908,8 +2131,7 @@ class JobTracker(Page):
             self.window.error(str(error))
             return False
         if self._selected_app_id == app_id:
-            self._selected_app_id = None
-            self.inspector_pane.set_visible(False)
+            self.close_inspector()
         self.window.toast("Application deleted.")
         self.reload()
         return True
@@ -1933,11 +2155,13 @@ class JobTracker(Page):
                 self.window.error("Choose a local JSON file on this computer.")
                 return
             path = Path(src)
-            try:
-                preview = jt.import_jobs_json(path, apply=False)
-            except (OSError, ValueError, sqlite3.Error) as error:
-                self.window.error(str(error))
-                return
+            self.window.run_background(
+                "jobs-import-preview", lambda: jt.import_jobs_json(path, apply=False),
+                lambda preview: confirm_import(path, preview),
+                lambda error: self.window.error(str(error)),
+            )
+
+        def confirm_import(path, preview):
             body = (
                 f"{preview.added} new application(s) ({preview.events_added} event(s)) will be imported.\n"
                 f"{preview.skipped} duplicate(s) skipped · {preview.invalid} invalid row(s)."
@@ -1946,16 +2170,18 @@ class JobTracker(Page):
                 self.window.toast(f"Nothing new to import ({preview.skipped} duplicate(s), {preview.invalid} invalid).")
                 return
 
-            def apply_import():
-                try:
-                    done = jt.import_jobs_json(path, apply=True)
-                except (OSError, ValueError, sqlite3.Error) as error:
-                    self.window.error(str(error))
-                    return
+            def apply_import(job):
+                job.step(0, 1, path)
+                return jt.import_jobs_json(path, apply=True)
+
+            def imported(done):
                 self.window.toast(f"Imported {done.added} application(s) ({done.events_added} event(s)).")
                 self.reload()
 
-            self.window.confirm("Import Job Applications?", body, "Import", apply_import)
+            self.window.confirm(
+                "Import Job Applications?", body, "Import",
+                lambda: self.window.work("Importing applications", apply_import, imported),
+            )
 
         dialog.open(self.window, None, selected)
 
@@ -1991,17 +2217,39 @@ class JobTracker(Page):
             if dest is None:
                 self.window.error("Choose a local file path on this computer.")
                 return
-            target = Path(dest)
-            try:
-                saved = jt.export_jobs(
-                    self.apps, self.events, target, fmt,
-                    today=self._ref_today(),
-                    applied_days=self._applied_days(),
-                    interview_days=self._interview_days(),
-                )
-            except (OSError, ValueError) as error:
-                self.window.error(str(error))
+            if self._export_in_progress:
+                self.window.toast("An export is already in progress. Please wait for it to finish.")
                 return
-            self.window.toast(f"Exported {len(self.apps)} application(s) to {saved.name}.")
+            target = Path(dest)
+            ref = self._ref_today()
+            applied_days = self._applied_days()
+            interview_days = self._interview_days()
+            self._export_in_progress = True
+
+            def do_export():
+                apps, events = jt.read_snapshot()
+                saved = jt.export_jobs(
+                    apps, events, target, fmt,
+                    today=ref,
+                    applied_days=applied_days,
+                    interview_days=interview_days,
+                )
+                return saved, len(apps)
+
+            def on_export_done(res):
+                self._export_in_progress = False
+                self.window.toast(f"Exported {res[1]} application(s) to {res[0].name}.")
+
+            def on_export_error(error):
+                self._export_in_progress = False
+                self.window.error(str(error))
+
+            self.window.run_background(
+                "jobs-export",
+                do_export,
+                on_export_done,
+                on_export_error,
+                accepted_write=True,
+            )
 
         dialog.save(self.window, None, selected)

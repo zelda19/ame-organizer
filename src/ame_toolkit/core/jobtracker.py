@@ -213,6 +213,10 @@ def _database(*, write: bool = False, path: Path | None = None):
                 detail TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             )""")
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_job_events_app_created "
+                "ON job_events (application_id, created_at, id)"
+            )
             if not any(col[1] == "contact_is_inferred" for col in db.execute("PRAGMA table_info(applications)")):
                 db.execute("ALTER TABLE applications ADD COLUMN contact_is_inferred INTEGER")
         yield db
@@ -275,6 +279,20 @@ _APP_COLUMNS = (
     "last_contact_at, follow_up_at, notes, created_ns, updated_ns"
 )
 _EVENT_COLUMNS = "id, application_id, event_type, old_status, new_status, detail, created_at"
+
+
+def database_stamp():
+    """Detect commits around an asynchronous read without opening SQLite on GTK."""
+    path = jobs_path()
+    stamp = []
+    for file in (path, path.with_name(path.name + "-wal")):
+        try:
+            info = file.lstat()
+        except FileNotFoundError:
+            stamp.append(None)
+        else:
+            stamp.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    return tuple(stamp)
 
 
 def list_applications() -> tuple[Application, ...]:

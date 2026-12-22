@@ -61,6 +61,8 @@ class Home(Page):
         self._drive_fractions: dict[str, float] = {}
         self._workflows_signature = None
         self._rendered_drives = None
+        self._overview_loaded = False
+        self._overview_batch_id: str | None = None
 
         self.hero = Gtk.Box(spacing=32, homogeneous=False)
         hero_left = vertical(8)
@@ -333,6 +335,11 @@ class Home(Page):
                 subtitle=subtitle,
             ))
 
+    def invalidate_overview(self):
+        self._overview_loaded = False
+        self._overview_batch_id = None
+        self.window.invalidate_background("home-overview")
+
     def enter(self):
         self.refresh_workflows()
         if self._loaded_drives or self.window.drives:
@@ -342,11 +349,22 @@ class Home(Page):
             clear(self.drive_strip)
             self.drive_strip.append(label("Checking storage…", "hint", "caption"))
         self.window.drive_monitor.refresh()
-        self.window.work(
-            "Checking activity",
-            lambda job: (latest_batch(), history(1, "backup", job)),
+        self.refresh_overview()
+
+    def refresh_overview(self):
+        self.invalidate_overview()
+        clear(self.activity_box)
+        self.activity_box.append(label("Checking recent activity…", "hint", "caption"))
+        self.window.run_background(
+            "home-overview",
+            lambda: (latest_batch(), history(1, "backup")),
             self.show_overview,
+            self._show_overview_error,
         )
+
+    def _show_overview_error(self, error):
+        clear(self.activity_box)
+        self.activity_box.append(label(f"Could not read activity: {error}", "hint", "caption"))
 
     def set_drives(self, drives):
         self._loaded_drives = True
@@ -399,7 +417,9 @@ class Home(Page):
             self.drive_strip.append(btn)
 
     def show_overview(self, data):
+        self._overview_loaded = True
         batch, events = data
+        self._overview_batch_id = batch.batch if batch else None
         clear(self.activity_box)
         if batch:
             counts = [f"{n} {state}" for state, n in (
@@ -411,12 +431,17 @@ class Home(Page):
                 "document-open-recent-symbolic",
                 lambda: self.window.navigate("Activity"),
             )
-            if batch.moved > 0 and batch.undone < batch.moved:
+            if batch.moved or batch.pending:
                 undo_btn = Gtk.Button(label="Undo", css_classes=["wb-btn-outline"], valign=Gtk.Align.CENTER)
-                undo_btn.connect("clicked", lambda _: (
-                    self.window.navigate("Organizer"),
-                    self.window.pages["Organizer"].undo(),
-                ))
+                batch_id = batch.batch
+
+                def on_undo(_):
+                    if (self.window.stack.get_visible_child_name() != "Home"
+                            or self._overview_batch_id != batch_id):
+                        return
+                    self.window.pages["Organizer"].undo(expected_batch=batch_id)
+
+                undo_btn.connect("clicked", on_undo)
                 b_row.add_suffix(undo_btn)
             self.activity_box.append(group(b_row))
         if events:

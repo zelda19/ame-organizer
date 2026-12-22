@@ -2,6 +2,7 @@
 
 import math
 from pathlib import Path
+import stat
 
 from gi.repository import Adw, GLib, Gtk
 
@@ -91,6 +92,8 @@ class Workflows(Page):
 
         # Preview & results containers
         self._preview_box = vertical(8)
+        self._preview_pending = False
+        self._load_result_cards = None
         self._results_box = vertical(10)
         self.body.append(self._preview_box)
         self.body.append(self._results_box)
@@ -101,6 +104,14 @@ class Workflows(Page):
 
     def enter(self):
         self._reload_workflows(keep_selection=True, skip_if_unchanged=True)
+        if self._preview_pending:
+            self._run_preview()
+        if self._load_result_cards is not None:
+            self._load_result_cards()
+
+    def leave(self):
+        self.window.invalidate_background("workflow-preview")
+        self.window.invalidate_background("workflow-results")
 
     def _handle_drop(self, paths: tuple[Path | str, ...]) -> bool:
         local_paths = tuple(p for p in paths if isinstance(p, Path))
@@ -158,7 +169,6 @@ class Workflows(Page):
         )
         if skip_if_unchanged and self._rendered_snapshot is not None and (list_sig, target_selected) == self._rendered_snapshot:
             return matched_id is not None
-        prev_selected = self._selected_id
         self._workflows = loaded
         self._selected_id = target_selected
         current = self._current_workflow()
@@ -167,8 +177,7 @@ class Workflows(Page):
             if current is not None
             else []
         )
-        if self._selected_id != prev_selected:
-            clear(self._preview_box)
+        self._clear_preview()
         self._rendered_snapshot = (list_sig, self._selected_id)
         self._render_workflow_list()
         self._render_editor()
@@ -183,7 +192,7 @@ class Workflows(Page):
             if current is not None
             else []
         )
-        clear(self._preview_box)
+        self._clear_preview()
         self._render_workflow_list()
         self._render_editor()
         self._sync_action_sensitivity()
@@ -377,7 +386,7 @@ class Workflows(Page):
             op = ALLOWED_OPERATIONS[op_dropdown.get_selected()]
             params = self._default_params_for(op)
             self._draft_steps.append(WorkflowStep(op=op, params=params))
-            clear(self._preview_box)
+            self._clear_preview()
             self._render_editor()
             self._sync_action_sensitivity()
 
@@ -465,7 +474,7 @@ class Workflows(Page):
                 else:
                     ce.set_visible(True)
                     self._apply_custom_mb(i, ce.get_text())
-                clear(self._preview_box)
+                self._clear_preview()
 
             dd.connect("notify::selected", on_preset_changed)
             custom_entry.connect("changed", lambda e, i=idx: self._apply_custom_mb(i, e.get_text()))
@@ -583,7 +592,7 @@ class Workflows(Page):
     def _update_step_param(self, idx: int, key: str, value):
         if 0 <= idx < len(self._draft_steps):
             self._draft_steps[idx].params[key] = value
-            clear(self._preview_box)
+            self._clear_preview()
 
     def _apply_custom_mb(self, idx: int, raw: str):
         try:
@@ -592,7 +601,7 @@ class Workflows(Page):
             return
         if math.isfinite(mb) and mb > 0 and 0 <= idx < len(self._draft_steps):
             self._draft_steps[idx].params["target_bytes"] = max(1, int(mb * 1024 * 1024))
-            clear(self._preview_box)
+            self._clear_preview()
 
     def _move_step(self, idx: int, delta: int):
         new_idx = idx + delta
@@ -601,13 +610,13 @@ class Workflows(Page):
                 self._draft_steps[new_idx],
                 self._draft_steps[idx],
             )
-            clear(self._preview_box)
+            self._clear_preview()
             self._render_editor()
 
     def _remove_step(self, idx: int):
         if 0 <= idx < len(self._draft_steps):
             del self._draft_steps[idx]
-            clear(self._preview_box)
+            self._clear_preview()
             self._render_editor()
             self._sync_action_sensitivity()
 
@@ -696,14 +705,19 @@ class Workflows(Page):
 
         dialog.select_folder(self.window, None, done)
 
+    def _clear_preview(self):
+        self._preview_pending = False
+        self.window.invalidate_background("workflow-preview")
+        clear(self._preview_box)
+
     def _set_inputs(self, paths: tuple[Path, ...]):
         self._inputs = paths
-        clear(self._preview_box)
+        self._clear_preview()
         self._render_inputs()
 
     def _set_output_dir(self, path: Path):
         self._output_dir = path
-        clear(self._preview_box)
+        self._clear_preview()
         self._render_inputs()
 
     def _sync_action_sensitivity(self):
@@ -712,41 +726,86 @@ class Workflows(Page):
         self._run_btn.set_sensitive(ready)
 
     def _run_preview(self):
+        self._clear_preview()
         wf = self._draft_workflow()
-        if wf is None or not self._inputs:
+        inputs = tuple(self._inputs)
+        out_dir = self._output_dir
+        if wf is None or not inputs:
             return
-        clear(self._preview_box)
-        try:
-            plan = plan_workflow(wf, self._inputs, self._output_dir)
-        except ValueError as err:
+        self._preview_pending = True
+        self._preview_box.append(label("Planning steps…", "hint", "caption"))
+
+        def show_plan(plan):
+            self._preview_pending = False
+            clear(self._preview_box)
+            self._preview_box.append(label("Planned steps", "title-3"))
+            rows_box = group()
+            for item in plan:
+                title = f"{item.step_index + 1}. {OPERATION_LABELS.get(item.op, item.op)} — {item.note}"
+                rows_box.append(self._preview_row(item, title))
+            self._preview_box.append(animate_reveal(rows_box))
+
+        def show_error(err):
+            self._clear_preview()
             self.window.error(str(err))
-            return
-        self._preview_box.append(label("Planned steps", "title-3"))
-        rows_box = group()
-        for item in plan:
-            if not item.outputs:
-                outputs_desc = "No output produced"
-            elif item.intermediate:
-                outputs_desc = "\n".join(
-                    f"Intermediate: {p.name} (not saved to output folder)" for p in item.outputs
-                )
-            else:
-                outputs_desc = "\n".join(str(p) for p in item.outputs)
-            title = f"{item.step_index + 1}. {OPERATION_LABELS.get(item.op, item.op)} — {item.note}"
-            rows_box.append(row(title, outputs_desc, "go-next-symbolic"))
-        self._preview_box.append(animate_reveal(rows_box))
+
+        self.window.run_background(
+            "workflow-preview",
+            lambda: plan_workflow(wf, inputs, out_dir),
+            show_plan,
+            show_error,
+        )
+
+    def _preview_row(self, item, title):
+        detail = row(title, "No output produced", "go-next-symbolic")
+        if not item.outputs:
+            return detail
+        page = 0
+        size = 20
+        total = len(item.outputs)
+
+        def show(delta):
+            nonlocal page
+            page += delta
+            start = page * size
+            end = min(start + size, total)
+            lines = [
+                f"Intermediate: {path.name} (not saved to output folder)" if item.intermediate else str(path)
+                for path in item.outputs[start:end]
+            ]
+            if total > size:
+                lines.append(f"Showing planned paths {start + 1}–{end} of {total}")
+            detail.set_subtitle("\n".join(lines))
+            prev.set_sensitive(start > 0)
+            next_page.set_sensitive(end < total)
+
+        prev = button("Prev paths", lambda: show(-1))
+        next_page = button("Next paths", lambda: show(1))
+        if total > size:
+            detail.add_suffix(prev)
+            detail.add_suffix(next_page)
+        show(0)
+        return detail
 
     def _run_current(self, override_inputs: tuple[Path, ...] | None = None):
+        if self.window.job is not None:
+            return
         wf = self._draft_workflow()
         inputs = override_inputs if override_inputs is not None else self._inputs
         if wf is None or not inputs:
             return
         out_dir = self._output_dir
+        self._load_result_cards = None
+        self.window.invalidate_background("workflow-results")
         clear(self._results_box)
         self._last_failed = ()
 
         def done(result: WorkflowResult):
             self._render_results(result)
+            if result.failed:
+                self.window.toast(f"Finished with {len(result.failed)} failed item(s).")
+            elif not result.cancelled:
+                self.window.toast(f"Workflow finished ({len(result.outputs)} output(s)).")
 
         self.window.work(
             f"Running {wf.name}",
@@ -754,24 +813,72 @@ class Workflows(Page):
             done,
         )
 
-    def _render_results(self, result: WorkflowResult):
+    def _render_results(self, result: WorkflowResult, *, page: int = 0, fail_page: int = 0):
+        page_size = 20
+        self.window.invalidate_background("workflow-results")
+        self._load_result_cards = None
         clear(self._results_box)
         if result.cancelled:
             self._results_box.append(label("Workflow cancelled. Any completed outputs are shown below.", "warning"))
 
-        if result.outputs:
-            self._results_box.append(label(f"Saved {len(result.outputs)} output(s)", "title-3"))
-            for path in result.outputs:
-                after = path.stat().st_size if path.is_file() else None
-                self._results_box.append(
-                    animate_reveal(result_card(
-                        self.window,
-                        path,
-                        title=path.name,
-                        before_bytes=result.before_bytes.get(path),
-                        after_bytes=after,
-                    ))
-                )
+        outputs = result.outputs
+        if outputs:
+            total = len(outputs)
+            max_page = (total - 1) // page_size
+            page = max(0, min(page, max_page))
+            start = page * page_size
+            end = min(total, start + page_size)
+            slice_paths = outputs[start:end]
+            self._results_box.append(label(f"Saved {total} output(s)", "title-3"))
+            cards_host = vertical(10)
+            cards_host.append(label("Loading output details…", "hint", "caption"))
+            self._results_box.append(cards_host)
+            if total > page_size:
+                pager = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+                pager.append(label(f"Showing {start + 1}–{end} of {total}", "caption", "hint"))
+                prev_btn = button("Prev", lambda: self._render_results(result, page=page - 1, fail_page=fail_page))
+                prev_btn.set_sensitive(page > 0)
+                next_btn = button("Next", lambda: self._render_results(result, page=page + 1, fail_page=fail_page))
+                next_btn.set_sensitive(page < max_page)
+                pager.append(prev_btn)
+                pager.append(next_btn)
+                self._results_box.append(pager)
+
+            def collect_meta():
+                meta = []
+                for p in slice_paths:
+                    try:
+                        st = p.stat()
+                        is_dir = stat.S_ISDIR(st.st_mode)
+                        size = None if is_dir else st.st_size
+                    except OSError:
+                        is_dir = False
+                        size = None
+                    meta.append((p, is_dir, size))
+                return meta
+
+            def show_cards(meta):
+                self._load_result_cards = None
+                clear(cards_host)
+                cards_box = vertical(10)
+                for path, is_dir, after in meta:
+                    cards_box.append(
+                        result_card(
+                            self.window,
+                            path,
+                            title=path.name,
+                            before_bytes=result.before_bytes.get(path),
+                            after_bytes=after,
+                            is_dir=is_dir,
+                        )
+                    )
+                cards_host.append(animate_reveal(cards_box))
+
+            def load_cards():
+                self.window.run_background("workflow-results", collect_meta, show_cards)
+
+            self._load_result_cards = load_cards
+            load_cards()
         elif not result.failed and not result.cancelled:
             self._results_box.append(label("No files were produced for these inputs.", "hint"))
 
@@ -782,12 +889,24 @@ class Workflows(Page):
 
         if result.failed:
             self._last_failed = tuple(f.source for f in result.failed)
-            self._results_box.append(label(f"{len(result.failed)} item(s) failed", "heading", "error"))
-            self._results_box.append(
-                group(*(row(f.source.name, f.error, "dialog-error-symbolic") for f in result.failed))
-            )
+            fail_total = len(result.failed)
+            fail_max_page = (fail_total - 1) // page_size
+            fail_page = max(0, min(fail_page, fail_max_page))
+            fail_start = fail_page * page_size
+            fail_end = min(fail_total, fail_start + page_size)
+            self._results_box.append(label(f"{fail_total} item(s) failed", "heading", "error"))
+            shown_failures = result.failed[fail_start:fail_end]
+            fail_rows = [row(f.source.name, f.error, "dialog-error-symbolic") for f in shown_failures]
+            self._results_box.append(group(*fail_rows))
+            if fail_total > page_size:
+                fail_pager = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+                fail_pager.append(label(f"Showing failures {fail_start + 1}–{fail_end} of {fail_total}", "caption", "hint"))
+                f_prev = button("Prev failures", lambda: self._render_results(result, page=page, fail_page=fail_page - 1))
+                f_prev.set_sensitive(fail_page > 0)
+                f_next = button("Next failures", lambda: self._render_results(result, page=page, fail_page=fail_page + 1))
+                f_next.set_sensitive(fail_page < fail_max_page)
+                fail_pager.append(f_prev)
+                fail_pager.append(f_next)
+                self._results_box.append(fail_pager)
             retry_btn = button("Retry failed items", lambda: self._run_current(self._last_failed))
             self._results_box.append(actions(retry_btn))
-            self.window.toast(f"Finished with {len(result.failed)} failed item(s).")
-        elif not result.cancelled:
-            self.window.toast(f"Workflow finished ({len(result.outputs)} output(s)).")
