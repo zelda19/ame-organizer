@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ame-toolkit"
-version = "2.2.0"
+version = "2.2.1"
 description = "Native file, backup and project tools for Linux"
 readme = "README.md"
 license = "MIT"
@@ -20,7 +20,7 @@ where = ["src"]
 [tool.setuptools.data-files]
 "share/applications" = ["data/io.github.zelda19.AmeToolkit.desktop"]
 "share/metainfo" = ["data/io.github.zelda19.AmeToolkit.metainfo.xml"]
-"share/pixmaps" = ["data/io.github.zelda19.AmeToolkit.png"]
+"share/icons/hicolor/512x512/apps" = ["data/io.github.zelda19.AmeToolkit.png"]
 
 [tool.setuptools.package-data]
 ame_toolkit = ["style.css", "art/*.svg"]

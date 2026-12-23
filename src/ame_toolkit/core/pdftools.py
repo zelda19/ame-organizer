@@ -1,9 +1,11 @@
+from contextlib import contextmanager
 import ctypes
 import errno
 import math
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -12,7 +14,7 @@ import uuid
 
 from .activity import check_directory
 from .jobs import Job
-from .sandbox import sandbox_command
+from .sandbox import LAUNCH_ENV, SandboxUnavailable, sandbox_command, system_tool
 
 COMPRESS_PRESETS = ("screen", "ebook", "printer")
 TARGET_SIZE_PRESETS: tuple[tuple[str, int], ...] = (
@@ -26,6 +28,11 @@ OFFICE_EXTENSIONS = frozenset({".docx", ".doc", ".odt", ".rtf", ".pptx", ".xlsx"
 ROTATE_DEGREES = (90, 180, 270)
 _RENAME_NOREPLACE = 1
 _TOOLS_CACHE: dict[str, bool] | None = None
+_MAX_CAPTURE_BYTES = 64 * 1024 * 1024
+
+
+class OutputExists(ValueError):
+    """A concurrent or pre-existing output must not be overwritten."""
 
 
 def _load_pillow():
@@ -45,7 +52,7 @@ def _load_pdf2docx():
 
 
 def _find_soffice() -> str | None:
-    return shutil.which("soffice") or shutil.which("libreoffice")
+    return system_tool("soffice") or system_tool("libreoffice")
 
 
 def check_pdf_tools(*, refresh: bool = False) -> dict[str, bool]:
@@ -53,14 +60,14 @@ def check_pdf_tools(*, refresh: bool = False) -> dict[str, bool]:
     if _TOOLS_CACHE is not None and not refresh:
         return dict(_TOOLS_CACHE)
     result = {
-        "pdfunite": shutil.which("pdfunite") is not None,
-        "pdftotext": shutil.which("pdftotext") is not None,
-        "pdfseparate": shutil.which("pdfseparate") is not None,
-        "pdftoppm": shutil.which("pdftoppm") is not None,
-        "pdfimages": shutil.which("pdfimages") is not None,
-        "gs": shutil.which("gs") is not None,
+        "pdfunite": system_tool("pdfunite") is not None,
+        "pdftotext": system_tool("pdftotext") is not None,
+        "pdfseparate": system_tool("pdfseparate") is not None,
+        "pdftoppm": system_tool("pdftoppm") is not None,
+        "pdfimages": system_tool("pdfimages") is not None,
+        "gs": system_tool("gs") is not None,
         "soffice": _find_soffice() is not None,
-        "qpdf": shutil.which("qpdf") is not None,
+        "qpdf": system_tool("qpdf") is not None,
         "pdf2docx": _load_pdf2docx() is not None,
         "pillow": _load_pillow() is not None,
     }
@@ -69,7 +76,7 @@ def check_pdf_tools(*, refresh: bool = False) -> dict[str, bool]:
 
 
 def _require_tool(name: str, package: str) -> str:
-    binary = shutil.which(name)
+    binary = system_tool(name)
     if not binary:
         raise ValueError(f"This action requires {name} ({package}). Install it and try again.")
     return binary
@@ -99,10 +106,19 @@ def require_output_dir(output_dir: Path) -> Path:
     return directory
 
 
+@contextmanager
+def staging_directory(parent: Path, prefix: str = ".ame-stage-"):
+    directory = require_output_dir(parent)
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=directory) as private:
+        stage = Path(private)
+        os.chmod(stage, 0o700)
+        yield stage
+
+
 def ensure_new_output(output: Path) -> Path:
     target = Path(os.path.abspath(Path(output).expanduser()))
     if target.is_symlink() or target.exists():
-        raise ValueError(f"Output already exists and will not be overwritten: {target}")
+        raise OutputExists(f"Output already exists and will not be overwritten: {target}")
     require_output_dir(target.parent)
     return target
 
@@ -119,12 +135,20 @@ def make_temp_path(directory: Path, suffix: str) -> Path:
     raise ValueError(f"Could not create a temporary file in: {directory}")
 
 
-def publish_new(temp_path: Path, output: Path) -> Path:
+def publish_new(temp_path: Path, output: Path, *, directory: bool = False) -> Path:
+    require_output_dir(output.parent)
     dir_fd = os.open(output.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
     source_dir = dir_fd
     try:
         if temp_path.parent != output.parent:
             source_dir = os.open(temp_path.parent, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        info = os.stat(temp_path.name, dir_fd=source_dir, follow_symlinks=False)
+        if directory:
+            valid = stat.S_ISDIR(info.st_mode)
+        else:
+            valid = stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        if not valid:
+            raise ValueError(f"Invalid staged output: {temp_path.name}")
         rename = ctypes.CDLL(None, use_errno=True).renameat2
         rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
         rename.restype = ctypes.c_int
@@ -133,40 +157,59 @@ def publish_new(temp_path: Path, output: Path) -> Path:
             return output
         err = ctypes.get_errno()
         if err == errno.EEXIST:
-            raise ValueError(f"Output already exists and will not be overwritten: {output}")
-        if err not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise OutputExists(f"Output already exists and will not be overwritten: {output}")
+        if directory or err not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
             raise OSError(err, os.strerror(err), output)
+        try:
+            os.link(temp_path.name, output.name, src_dir_fd=source_dir, dst_dir_fd=dir_fd, follow_symlinks=False)
+        except FileExistsError:
+            raise OutputExists(f"Output already exists and will not be overwritten: {output}") from None
+        return output
     finally:
         if source_dir != dir_fd:
             os.close(source_dir)
         os.close(dir_fd)
+
+
+def parsed_file(path: Path, stage: Path) -> os.stat_result:
+    if not path.is_relative_to(stage) or path.parent.resolve() != path.parent:
+        raise ValueError(f"Invalid parser output: {path.name}")
     try:
-        os.link(temp_path, output)
-    except FileExistsError:
-        raise ValueError(f"Output already exists and will not be overwritten: {output}") from None
-    return output
+        info = path.lstat()
+    except FileNotFoundError:
+        raise ValueError(f"Parser did not produce {path.name}.") from None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_size:
+        raise ValueError(f"Invalid parser output: {path.name}")
+    return info
+
+
+def publish_parsed_file(source: Path, stage: Path, output: Path, job: Job) -> Path:
+    parsed_file(source, stage)
+    with tempfile.TemporaryDirectory(prefix=".ame-publish-", dir=output.parent) as private:
+        temporary = make_temp_path(Path(private), output.suffix)
+        with source.open("rb") as reader, temporary.open("wb") as writer:
+            while chunk := reader.read(1024 * 1024):
+                job.check()
+                writer.write(chunk)
+        job.check()
+        return publish_new(temporary, output)
 
 
 def write_new_text(output: Path, text: str) -> Path:
     target = ensure_new_output(output)
-    try:
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    except FileExistsError:
-        raise ValueError(f"Output already exists and will not be overwritten: {target}") from None
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    return target
+    with tempfile.TemporaryDirectory(prefix=".ame-text-", dir=target.parent) as private:
+        temp = make_temp_path(Path(private), target.suffix)
+        temp.write_text(text, encoding="utf-8")
+        return publish_new(temp, target)
 
 
 def _stop_process(proc: subprocess.Popen):
-    if proc.poll() is not None:
-        return
-    proc.terminate()
     try:
-        proc.communicate(timeout=2)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        if proc.poll() is None:
+            proc.kill()
+    proc.wait()
 
 
 def _write_argfile(directory: Path, lines: list[str]) -> Path:
@@ -187,7 +230,7 @@ def _run_tool(
     name: str,
     package: str,
     job: Job,
-    timeout: int | None = 120,
+    timeout: int = 120,
     *,
     ro_paths: tuple[Path | str, ...] = (),
     rw_dirs: tuple[Path | str, ...] = (),
@@ -195,53 +238,64 @@ def _run_tool(
     stdout_file=None,
     stderr_file=None,
     poll=None,
+    sensitive: bool = False,
 ) -> tuple[str, str]:
     if not ro_paths and not rw_dirs:
         raise ValueError(f"Tool call '{name}' must explicitly declare ro_paths or rw_dirs.")
+    if not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ValueError(f"Tool call '{name}' requires a positive timeout.")
     job.check()
     wrapped = sandbox_command(command, ro_paths=ro_paths, rw_dirs=rw_dirs)
-    try:
-        proc = subprocess.Popen(
-            wrapped,
-            stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE if stdout_file is None else stdout_file,
-            stderr=subprocess.PIPE if stderr_file is None else stderr_file,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except FileNotFoundError:
-        raise ValueError(f"This action requires {name} ({package}). Install it and try again.") from None
-    deadline = time.monotonic() + timeout if timeout is not None else None
-    pending_input = stdin_data
-    try:
-        while True:
-            job.check()
-            if poll is not None:
-                poll()
-            remaining = deadline - time.monotonic() if deadline is not None else 0.05
-            if remaining <= 0:
-                _stop_process(proc)
+    with tempfile.TemporaryFile() as captured_out, tempfile.TemporaryFile() as captured_err:
+        out, err = stdout_file or captured_out, stderr_file or captured_err
+
+        def check_limits():
+            if (os.fstat(out.fileno()).st_size > _MAX_CAPTURE_BYTES
+                    or os.fstat(err.fileno()).st_size > _MAX_CAPTURE_BYTES):
+                raise ValueError(f"{name} exceeded the diagnostic output limit.")
+            if any(shutil.disk_usage(path).free < 16 * 1024 * 1024 for path in rw_dirs):
+                raise ValueError(f"{name} stopped because scratch space is low.")
+
+        try:
+            proc = subprocess.Popen(
+                wrapped, stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+                stdout=out, stderr=err, text=True, encoding="utf-8", errors="replace",
+                env=LAUNCH_ENV, start_new_session=True,
+            )
+        except FileNotFoundError:
+            raise SandboxUnavailable("Bubblewrap could not be started. Reinstall bubblewrap and try again.") from None
+        except OSError as error:
+            raise SandboxUnavailable(f"Bubblewrap could not start: {error.strerror or error}") from None
+        deadline = time.monotonic() + timeout
+        pending_input = stdin_data
+        try:
+            while True:
                 job.check()
-                raise ValueError(f"{name} timed out. Try a smaller file.")
-            try:
-                stdout, stderr = proc.communicate(input=pending_input, timeout=min(0.05, remaining))
-                break
-            except subprocess.TimeoutExpired:
-                pending_input = None
-                continue
-    except BaseException:
-        _stop_process(proc)
-        raise
-    job.check()
-    if proc.returncode:
-        if stderr_file is not None:
-            end = stderr_file.seek(0, os.SEEK_END)
-            stderr_file.seek(max(0, end - 8192))
-            stderr = stderr_file.read().decode("utf-8", "replace")
-        detail = stderr.strip() or f"{name} exited with code {proc.returncode}"
-        raise ValueError(detail)
-    return stdout or "", stderr or ""
+                check_limits()
+                if poll is not None:
+                    poll()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ValueError(f"{name} timed out. Try a smaller file.")
+                try:
+                    proc.communicate(input=pending_input, timeout=min(0.05, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    pending_input = None
+        except BaseException:
+            if proc.returncode is None:
+                _stop_process(proc)
+            raise
+        job.check()
+        check_limits()
+        if proc.returncode:
+            end = err.seek(0, os.SEEK_END)
+            err.seek(max(0, end - 8192))
+            detail = "" if sensitive else err.read().decode("utf-8", "replace").strip()
+            raise ValueError(detail or f"{name} exited with code {proc.returncode}")
+        captured_out.seek(0)
+        captured_err.seek(0)
+        return captured_out.read().decode("utf-8", "replace"), captured_err.read().decode("utf-8", "replace")
 
 
 def _to_rgb(image, Image):
@@ -263,19 +317,18 @@ def merge_pdfs(sources: list[Path] | tuple[Path, ...], output: Path, job: Job | 
     checked = [require_regular_file(Path(src), "PDF file") for src in sources]
     output = ensure_new_output(Path(output))
     pdfunite = _require_tool("pdfunite", "poppler")
-    temp_path = make_temp_path(output.parent, ".pdf")
-    try:
+    with tempfile.TemporaryDirectory(prefix=".ame-pdf-", dir=output.parent) as private:
+        stage = Path(private)
+        temp_path = stage / "merged.pdf"
         _run_tool(
             [pdfunite, *(str(p) for p in checked), str(temp_path)],
             "pdfunite",
             "poppler",
             job,
             ro_paths=tuple(checked),
-            rw_dirs=(output.parent,),
+            rw_dirs=(stage,),
         )
-        return publish_new(temp_path, output)
-    finally:
-        temp_path.unlink(missing_ok=True)
+        return publish_parsed_file(temp_path, stage, output, job)
 
 
 def compress_pdf(
@@ -292,9 +345,10 @@ def compress_pdf(
     output = ensure_new_output(Path(output))
     gs = _require_tool("gs", "ghostscript")
     before = source.stat().st_size
-    temp_path = make_temp_path(output.parent, ".pdf")
-    escaped_temp = str(temp_path).replace("%", "%%")
-    try:
+    with tempfile.TemporaryDirectory(prefix=".ame-pdf-", dir=output.parent) as private:
+        stage = Path(private)
+        temp_path = stage / "compressed.pdf"
+        escaped_temp = str(temp_path).replace("%", "%%")
         _run_tool(
             [
                 gs,
@@ -314,11 +368,9 @@ def compress_pdf(
             job,
             timeout=180,
             ro_paths=(source,),
-            rw_dirs=(output.parent,),
+            rw_dirs=(stage,),
         )
-        publish_new(temp_path, output)
-    finally:
-        temp_path.unlink(missing_ok=True)
+        publish_parsed_file(temp_path, stage, output, job)
     after = output.stat().st_size
     return output, before, after
 
@@ -368,11 +420,13 @@ def compress_pdf_to_target(
     best_size: int | None = None
     reached = False
 
-    with tempfile.TemporaryDirectory(prefix="ame-pdf-target-") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix=".ame-pdf-target-", dir=output.parent) as tmp_dir:
         tmp_root = Path(tmp_dir)
         for index, (preset, dpi, jpeg_q) in enumerate(steps):
             job.step(index, len(steps), source)
-            candidate = tmp_root / f"attempt-{index}.pdf"
+            stage = tmp_root / f"attempt-{index}"
+            stage.mkdir(mode=0o700)
+            candidate = stage / "compressed.pdf"
             escaped = str(candidate).replace("%", "%%")
             cmd = [
                 gs,
@@ -415,12 +469,16 @@ def compress_pdf_to_target(
                 job,
                 timeout=180,
                 ro_paths=(source,),
-                rw_dirs=(tmp_root,),
+                rw_dirs=(stage,),
             )
-            size = candidate.stat().st_size
+            size = parsed_file(candidate, stage).st_size
             if best_size is None or size < best_size:
+                if best_path is not None:
+                    best_path.unlink()
                 best_size = size
                 best_path = candidate
+            else:
+                candidate.unlink()
             if size <= target_bytes:
                 best_path = candidate
                 best_size = size
@@ -429,12 +487,7 @@ def compress_pdf_to_target(
 
         if best_path is None or best_size is None:
             raise ValueError("Ghostscript did not produce an output PDF.")
-        temp_path = make_temp_path(output.parent, ".pdf")
-        try:
-            shutil.copyfile(best_path, temp_path)
-            publish_new(temp_path, output)
-        finally:
-            temp_path.unlink(missing_ok=True)
+        publish_parsed_file(best_path, tmp_root, output, job)
     return output, before, best_size, reached
 
 
@@ -450,8 +503,8 @@ def images_to_pdf(sources: list[Path] | tuple[Path, ...], output: Path, job: Job
         raise ValueError("Images to PDF requires Pillow (python-pillow). Install it and try again.")
     Image, ImageOps = pillow
     pages = []
-    temp_path = make_temp_path(output.parent, ".pdf")
-    try:
+    with staging_directory(output.parent, prefix=".ame-imgpdf-") as stage:
+        temp_path = stage / "images.pdf"
         total = len(checked)
         for index, path in enumerate(checked):
             job.step(index, total, path)
@@ -461,13 +514,14 @@ def images_to_pdf(sources: list[Path] | tuple[Path, ...], output: Path, job: Job
                     pages.append(_to_rgb(oriented, Image).copy())
             except Image.DecompressionBombError as error:
                 raise ValueError(f"Image exceeds safe pixel limit: {path.name} ({error})") from None
-        first, rest = pages[0], pages[1:]
-        first.save(temp_path, format="PDF", save_all=True, append_images=rest)
-        return publish_new(temp_path, output)
-    finally:
-        for page in pages:
-            page.close()
-        temp_path.unlink(missing_ok=True)
+        try:
+            first, rest = pages[0], pages[1:]
+            job.check()
+            first.save(temp_path, format="PDF", save_all=True, append_images=rest)
+            return publish_parsed_file(temp_path, stage, output, job)
+        finally:
+            for page in pages:
+                page.close()
 
 
 def extract_text(source: Path, output: Path | None = None, job: Job | None = None) -> str:
@@ -487,29 +541,26 @@ def _soffice_convert(source: Path, out_ext: str, out_path: Path, job: Job, *, in
     soffice = _find_soffice()
     if not soffice:
         raise ValueError("This action requires LibreOffice (libreoffice-fresh or libreoffice-still).")
-    with tempfile.TemporaryDirectory(prefix="ame-lo-") as tmp_dir:
-        tmp_root = Path(tmp_dir)
-        profile_dir = tmp_root / "profile"
-        out_dir = tmp_root / "out"
-        profile_dir.mkdir()
-        out_dir.mkdir()
+    with staging_directory(out_path.parent, prefix=".ame-lo-") as stage:
+        profile_dir = stage / "profile"
+        out_dir = stage / "out"
+        profile_dir.mkdir(mode=0o700)
+        out_dir.mkdir(mode=0o700)
         cmd = [soffice, "--headless", f"-env:UserInstallation={profile_dir.as_uri()}"]
         if infilter:
             cmd.append(f"--infilter={infilter}")
         cmd.extend(["--convert-to", out_ext, "--outdir", str(out_dir), str(source)])
-        _run_tool(cmd, "soffice", "libreoffice-fresh", job, timeout=180, ro_paths=(source,), rw_dirs=(tmp_root,))
+        _run_tool(
+            cmd, "soffice", "libreoffice-fresh", job, timeout=180, ro_paths=(source,),
+            rw_dirs=(profile_dir, out_dir),
+        )
         produced = out_dir / f"{source.stem}.{out_ext}"
-        if not produced.is_file():
+        if not produced.exists() and not produced.is_symlink():
             matches = sorted(out_dir.glob(f"*.{out_ext}"))
             if not matches:
                 raise ValueError(f"LibreOffice did not produce a .{out_ext} file.")
             produced = matches[0]
-        temp_path = make_temp_path(out_path.parent, f".{out_ext}")
-        try:
-            shutil.copyfile(produced, temp_path)
-            return publish_new(temp_path, out_path)
-        finally:
-            temp_path.unlink(missing_ok=True)
+        return publish_parsed_file(produced, stage, out_path, job)
 
 
 def office_to_pdf(source: Path, output: Path, job: Job | None = None) -> Path:
@@ -530,16 +581,16 @@ def pdf_to_word(source: Path, output: Path, job: Job | None = None) -> Path:
     out = ensure_new_output(Path(output))
     Converter = _load_pdf2docx()
     if Converter is not None:
-        temp_path = make_temp_path(out.parent, ".docx")
-        converter = None
-        try:
-            converter = Converter(str(src))
-            converter.convert(str(temp_path))
-            return publish_new(temp_path, out)
-        finally:
-            if converter is not None:
-                converter.close()
-            temp_path.unlink(missing_ok=True)
+        with staging_directory(out.parent, prefix=".ame-docx-") as stage:
+            produced = stage / "converted.docx"
+            converter = None
+            try:
+                converter = Converter(str(src))
+                converter.convert(str(produced))
+            finally:
+                if converter is not None:
+                    converter.close()
+            return publish_parsed_file(produced, stage, out, job)
     return _soffice_convert(src, "docx", out, job, infilter="writer_pdf_import")
 
 
@@ -590,25 +641,23 @@ def split_pdf(source: Path, output: Path, pages: str, job: Job | None = None) ->
         pattern = tmp_root / "page-%d.pdf"
         _run_tool([pdfseparate, str(src), str(pattern)], "pdfseparate", "poppler", job,
                   ro_paths=(src,), rw_dirs=(tmp_root,))
-        available = sorted(tmp_root.glob("page-*.pdf"), key=lambda p: int(p.stem.split("-")[1]))
+        available = [p for p in tmp_root.glob("page-*.pdf") if p.stem.removeprefix("page-").isascii()
+                     and p.stem.removeprefix("page-").isdigit()]
         max_pages = len(available)
         if max_pages == 0:
             raise ValueError("No pages could be extracted from this PDF.")
         page_list = parse_page_spec(pages, max_pages=max_pages)
         selected = [tmp_root / f"page-{n}.pdf" for n in page_list]
         for path in selected:
-            if not path.is_file():
-                raise ValueError(f"Page {path.stem.split('-')[1]} is missing from PDF.")
-        temp_path = make_temp_path(out.parent, ".pdf")
-        try:
-            if len(selected) == 1:
-                shutil.copyfile(selected[0], temp_path)
-            else:
-                _run_tool([pdfunite, *(str(p) for p in selected), str(temp_path)], "pdfunite", "poppler", job,
-                          ro_paths=tuple(selected), rw_dirs=(out.parent,))
-            return publish_new(temp_path, out)
-        finally:
-            temp_path.unlink(missing_ok=True)
+            parsed_file(path, tmp_root)
+        if len(selected) == 1:
+            return publish_parsed_file(selected[0], tmp_root, out, job)
+        with tempfile.TemporaryDirectory(prefix=".ame-join-", dir=out.parent) as private:
+            stage = Path(private)
+            temp_path = stage / "joined.pdf"
+            _run_tool([pdfunite, *(str(p) for p in selected), str(temp_path)], "pdfunite", "poppler", job,
+                      ro_paths=tuple(selected), rw_dirs=(stage,))
+            return publish_parsed_file(temp_path, stage, out, job)
 
 
 def pdf_to_images(
@@ -639,6 +688,8 @@ def pdf_to_images(
         produced = sorted(Path(tmp_dir).glob(f"page-*{ext}"))
         if not produced:
             raise ValueError("No pages were rendered from this PDF.")
+        for item in produced:
+            parsed_file(item, Path(tmp_dir))
         outputs: list[Path] = []
         for idx, item in enumerate(produced, start=1):
             job.check()
@@ -647,12 +698,7 @@ def pdf_to_images(
             while candidate.exists() or candidate.is_symlink():
                 candidate = dest_dir / f"{src.stem}-page-{idx}-{suffix_num}{ext}"
                 suffix_num += 1
-            temp_path = make_temp_path(dest_dir, ext)
-            try:
-                shutil.copyfile(item, temp_path)
-                outputs.append(publish_new(temp_path, candidate))
-            finally:
-                temp_path.unlink(missing_ok=True)
+            outputs.append(publish_parsed_file(item, Path(tmp_dir), candidate, job))
         return tuple(outputs)
 
 
@@ -667,6 +713,8 @@ def extract_pdf_images(source: Path, output_dir: Path, job: Job | None = None) -
         _run_tool([pdfimages, "-png", "--", str(src), str(prefix)], "pdfimages", "poppler", job,
                   timeout=180, ro_paths=(src,), rw_dirs=(Path(tmp_dir),))
         produced = sorted(Path(tmp_dir).glob("img-*.png"))
+        for item in produced:
+            parsed_file(item, Path(tmp_dir))
         outputs: list[Path] = []
         for idx, item in enumerate(produced, start=1):
             job.check()
@@ -675,12 +723,7 @@ def extract_pdf_images(source: Path, output_dir: Path, job: Job | None = None) -
             while candidate.exists() or candidate.is_symlink():
                 candidate = dest_dir / f"{src.stem}-img-{idx}-{suffix_num}.png"
                 suffix_num += 1
-            temp_path = make_temp_path(dest_dir, ".png")
-            try:
-                shutil.copyfile(item, temp_path)
-                outputs.append(publish_new(temp_path, candidate))
-            finally:
-                temp_path.unlink(missing_ok=True)
+            outputs.append(publish_parsed_file(item, Path(tmp_dir), candidate, job))
         return tuple(outputs)
 
 
@@ -692,9 +735,10 @@ def rotate_pdf(source: Path, output: Path, degrees: int, job: Job | None = None)
     src = require_regular_file(Path(source), "PDF file")
     out = ensure_new_output(Path(output))
     gs = _require_tool("gs", "ghostscript")
-    temp_path = make_temp_path(out.parent, ".pdf")
-    escaped_temp = str(temp_path).replace("%", "%%")
-    try:
+    with tempfile.TemporaryDirectory(prefix=".ame-pdf-", dir=out.parent) as private:
+        stage = Path(private)
+        temp_path = stage / "rotated.pdf"
+        escaped_temp = str(temp_path).replace("%", "%%")
         _run_tool(
             [
                 gs,
@@ -715,11 +759,16 @@ def rotate_pdf(source: Path, output: Path, degrees: int, job: Job | None = None)
             job,
             timeout=180,
             ro_paths=(src,),
-            rw_dirs=(out.parent,),
+            rw_dirs=(stage,),
         )
-        return publish_new(temp_path, out)
-    finally:
-        temp_path.unlink(missing_ok=True)
+        return publish_parsed_file(temp_path, stage, out, job)
+
+
+def _check_password(password: str, *, ghostscript: bool = False):
+    if any(char in password for char in "\0\r\n"):
+        raise ValueError("PDF passwords cannot contain line breaks or NUL characters.")
+    if ghostscript and any(char.isspace() or char in "'\"\\" for char in password):
+        raise ValueError("Install qpdf to use PDF passwords containing whitespace, quotes, or backslashes.")
 
 
 def protect_pdf(source: Path, output: Path, password: str, job: Job | None = None) -> Path:
@@ -727,14 +776,15 @@ def protect_pdf(source: Path, output: Path, password: str, job: Job | None = Non
     job.check()
     if not password:
         raise ValueError("Enter a password to protect the PDF.")
+    _check_password(password)
     src = require_regular_file(Path(source), "PDF file")
     out = ensure_new_output(Path(output))
-    temp_path = make_temp_path(out.parent, ".pdf")
-    argfile: Path | None = None
-    try:
-        if qpdf := shutil.which("qpdf"):
+    with tempfile.TemporaryDirectory(prefix=".ame-pdf-", dir=out.parent) as private:
+        stage = Path(private)
+        temp_path = stage / "protected.pdf"
+        if qpdf := system_tool("qpdf"):
             argfile = _write_argfile(
-                out.parent,
+                stage,
                 ["--encrypt", password, password, "256", "--", str(src), str(temp_path)],
             )
             _run_tool(
@@ -744,13 +794,15 @@ def protect_pdf(source: Path, output: Path, password: str, job: Job | None = Non
                 job,
                 timeout=120,
                 ro_paths=(src, argfile),
-                rw_dirs=(out.parent,),
+                rw_dirs=(stage,),
+                sensitive=True,
             )
         else:
             gs = _require_tool("gs", "ghostscript")
+            _check_password(password, ghostscript=True)
             escaped_temp = str(temp_path).replace("%", "%%")
             argfile = _write_argfile(
-                out.parent,
+                stage,
                 [f"-sUserPassword={password}", f"-sOwnerPassword={password}"],
             )
             _run_tool(
@@ -773,13 +825,10 @@ def protect_pdf(source: Path, output: Path, password: str, job: Job | None = Non
                 job,
                 timeout=180,
                 ro_paths=(src, argfile),
-                rw_dirs=(out.parent,),
+                rw_dirs=(stage,),
+                sensitive=True,
             )
-        return publish_new(temp_path, out)
-    finally:
-        if argfile is not None:
-            argfile.unlink(missing_ok=True)
-        temp_path.unlink(missing_ok=True)
+        return publish_parsed_file(temp_path, stage, out, job)
 
 
 def unlock_pdf(source: Path, output: Path, password: str, job: Job | None = None) -> Path:
@@ -787,12 +836,13 @@ def unlock_pdf(source: Path, output: Path, password: str, job: Job | None = None
     job.check()
     if not password:
         raise ValueError("Enter the PDF password to unlock it.")
+    _check_password(password)
     src = require_regular_file(Path(source), "PDF file")
     out = ensure_new_output(Path(output))
-    temp_path = make_temp_path(out.parent, ".pdf")
-    argfile: Path | None = None
-    try:
-        if qpdf := shutil.which("qpdf"):
+    with tempfile.TemporaryDirectory(prefix=".ame-pdf-", dir=out.parent) as private:
+        stage = Path(private)
+        temp_path = stage / "unlocked.pdf"
+        if qpdf := system_tool("qpdf"):
             _run_tool(
                 [qpdf, "--password-file=-", "--decrypt", "--", str(src), str(temp_path)],
                 "qpdf",
@@ -800,13 +850,15 @@ def unlock_pdf(source: Path, output: Path, password: str, job: Job | None = None
                 job,
                 timeout=120,
                 ro_paths=(src,),
-                rw_dirs=(out.parent,),
+                rw_dirs=(stage,),
                 stdin_data=password + "\n",
+                sensitive=True,
             )
         else:
             gs = _require_tool("gs", "ghostscript")
+            _check_password(password, ghostscript=True)
             escaped_temp = str(temp_path).replace("%", "%%")
-            argfile = _write_argfile(out.parent, [f"-sPDFPassword={password}"])
+            argfile = _write_argfile(stage, [f"-sPDFPassword={password}"])
             _run_tool(
                 [
                     gs,
@@ -825,10 +877,7 @@ def unlock_pdf(source: Path, output: Path, password: str, job: Job | None = None
                 job,
                 timeout=180,
                 ro_paths=(src, argfile),
-                rw_dirs=(out.parent,),
+                rw_dirs=(stage,),
+                sensitive=True,
             )
-        return publish_new(temp_path, out)
-    finally:
-        if argfile is not None:
-            argfile.unlink(missing_ok=True)
-        temp_path.unlink(missing_ok=True)
+        return publish_parsed_file(temp_path, stage, out, job)

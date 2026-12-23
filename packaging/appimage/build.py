@@ -72,7 +72,7 @@ def assemble(app, wheel):
                     ignore=shutil.ignore_patterns("icon-theme.cache"))
     copy("/usr/share/icons/hicolor/index.theme", share / "icons/hicolor/index.theme")
     copy(share / f"applications/{APP_ID}.desktop", app / f"{APP_ID}.desktop")
-    copy(share / f"pixmaps/{APP_ID}.png", app / f"{APP_ID}.png")
+    copy(share / f"icons/hicolor/512x512/apps/{APP_ID}.png", app / f"{APP_ID}.png")
     (app / ".DirIcon").symlink_to(f"{APP_ID}.png")
 
 

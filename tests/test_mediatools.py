@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from tests.support import TemporaryHome
 
-from ame_toolkit.core import mediatools
+from ame_toolkit.core import mediatools, sandbox
 
 
 class MediaToolsTests(TemporaryHome):
@@ -30,7 +30,10 @@ class MediaToolsTests(TemporaryHome):
         with self.assertRaisesRegex(ValueError, "FPS"):
             mediatools.video_to_gif(src, self.home / "out.gif", fps=120)
 
-    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    @unittest.skipUnless(
+        sandbox.system_tool("ffmpeg") and sandbox.is_bwrap_available(),
+        "ffmpeg and usable bubblewrap required",
+    )
     def test_ffmpeg_extract_compress_and_gif(self):
         src = self.home / "synth.mp4"
         subprocess.run(

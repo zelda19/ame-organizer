@@ -6,6 +6,46 @@ from .support import Sandbox
 
 
 class SettingsTests(Sandbox):
+    def test_preferences_reject_linked_config_ancestor_without_writing(self):
+        from ame_toolkit.settings import Settings, load, save
+
+        config = self.home / "config"
+        selected = self.downloads / "ame-toolkit"
+        selected.mkdir()
+        target = selected / "settings.json"
+        target.write_text('{"appearance":"light"}')
+        config.symlink_to(self.downloads)
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            load()
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            save(Settings(appearance="dark"))
+        self.assertEqual(target.read_text(), '{"appearance":"light"}')
+
+    def test_umask_0002_state_is_readable_and_tightened_on_save(self):
+        from ame_toolkit.settings import Settings, load, save
+
+        directory = self.home / "config/ame-toolkit"
+        directory.mkdir(parents=True)
+        path = directory / "settings.json"
+        path.write_text('{"appearance":"light"}')
+        for item, mode in ((self.home / "config", 0o775), (directory, 0o775), (path, 0o664)):
+            os.chown(item, -1, os.getegid())
+            os.chmod(item, mode)
+        self.assertEqual(load().appearance, "light")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o664)
+        save(Settings(appearance="dark"))
+        self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(load().appearance, "dark")
+
+        os.chmod(path, 0o666)
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            load()
+        os.chmod(path, 0o600)
+        os.chmod(directory, 0o777)
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            load()
+
     def test_xdg_and_home_fallback_save_only_preferences(self):
         from ame_toolkit.settings import Settings, load, save
         self.assertEqual(load(), Settings())

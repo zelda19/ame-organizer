@@ -1,6 +1,10 @@
 pkgbase = ame-toolkit
 	pkgdesc = Native file, backup and project tools for Linux
+<<<<<<< ours
 	pkgver = 2.2.0
+=======
+	pkgver = 2.1.1
+>>>>>>> theirs
 	pkgrel = 1
 	url = https://github.com/zelda19/ame-toolkit
 	arch = any
@@ -16,6 +20,7 @@ pkgbase = ame-toolkit
 	depends = gtk4>=4.10
 	depends = libadwaita>=1.7
 	depends = util-linux
+	depends = bubblewrap
 	optdepends = git: inspect local project status
 	optdepends = systemd: view local service status
 	optdepends = gvfs: mount, unmount and eject drives via desktop integration
@@ -24,13 +29,18 @@ pkgbase = ame-toolkit
 	optdepends = poppler: merge, split, render PDFs and extract text or images
 	optdepends = ghostscript: compress, rotate and protect PDF files
 	optdepends = libarchive: inspect and extract .tar.zst, .7z and .rar archives
-	optdepends = p7zip: inspect and extract .7z archives
+	optdepends = 7zip: inspect and extract .7z archives
 	optdepends = unrar: inspect and extract .rar archives
 	optdepends = zstd: create and extract .tar.zst archives
 	optdepends = libreoffice-fresh: convert Office documents to PDF and PDF to Word
 	optdepends = ffmpeg: extract audio, compress video and export GIFs
 	optdepends = qpdf: password-protect and unlock PDFs with AES-256
+<<<<<<< ours
 	source = ame-toolkit-2.2.0.tar.gz
 	sha256sums = 2f9c5acc9fadd7996b384dd69d631a7d2e7fd67dca77ffe5535633b3eee236fe
+=======
+	source = ame-toolkit-2.1.1.tar.gz::https://github.com/zelda19/ame-toolkit/releases/download/v2.1.1/ame-toolkit-2.1.1.tar.gz
+	sha256sums = 5fc267b6594b0bb9575a1d879dc1b368573f960e8856f7f198e82e73bb4124ad
+>>>>>>> theirs
 
 pkgname = ame-toolkit

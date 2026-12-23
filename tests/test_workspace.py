@@ -11,6 +11,22 @@ from ame_toolkit.core.workspace import (
 
 
 class WorkspaceTests(Sandbox):
+    def test_workspace_rejects_linked_sqlite_sidecar(self):
+        note = save_note("Keep this")
+        path = workspace_path()
+        target = self.downloads / "other-file"
+        target.write_text("Keep this too")
+        sidecar = path.with_name(path.name + "-journal")
+        sidecar.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            notes()
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            save_note("Do not save")
+        self.assertTrue(sidecar.is_symlink())
+        self.assertEqual(target.read_text(), "Keep this too")
+        sidecar.rename(sidecar.with_name("unrelated-link"))
+        self.assertEqual(notes(), (note,))
+
     def test_notes_and_projects_persist_across_cli_and_gui_without_preview_writes(self):
         self.assertIn("No matching", self.ame("notes"))
         self.assertIn("No saved", self.ame("projects"))

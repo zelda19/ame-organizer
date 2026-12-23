@@ -9,28 +9,35 @@ from ame_toolkit.core import archives, imagetools, mediatools, pdftools, sandbox
 
 
 class SecurityHardeningTests(TemporaryHome):
-    def test_sandbox_command_wraps_when_available_and_falls_back(self):
+    def test_sandbox_command_fails_closed_without_bubblewrap(self):
+        src = self.home / "in.pdf"
+        src.write_bytes(b"%PDF-1.4\n")
+        with patch.object(sandbox, "bwrap_path", return_value=None):
+            with self.assertRaisesRegex(ValueError, "Install.*bubblewrap"):
+                sandbox.sandbox_command(["gs", str(src)], ro_paths=(src,))
+        with patch.object(sandbox, "bwrap_path", return_value="/usr/bin/bwrap"), \
+                patch.object(sandbox, "is_bwrap_available", return_value=False):
+            with self.assertRaisesRegex(ValueError, "user namespaces"):
+                sandbox.sandbox_command(["gs", str(src)], ro_paths=(src,))
+
+    def test_sandbox_command_wraps_when_available(self):
         src = self.home / "in.pdf"
         src.write_bytes(b"%PDF-1.4\n")
         out_dir = self.home / "out"
-        out_dir.mkdir()
-
-        with patch.object(sandbox, "is_bwrap_available", return_value=False):
-            self.assertEqual(
-                sandbox.sandbox_command(["gs", str(src)], ro_paths=(src,), rw_dirs=(out_dir,)),
-                ["gs", str(src)],
-            )
+        out_dir.mkdir(mode=0o700)
 
         with patch.object(sandbox, "is_bwrap_available", return_value=True), \
-                patch.object(sandbox, "bwrap_path", return_value="/usr/bin/bwrap"):
+                patch.object(sandbox, "bwrap_path", return_value="/usr/bin/bwrap"), \
+                patch.object(sandbox, "system_tool", side_effect=lambda name: f"/usr/bin/{name}"):
             wrapped = sandbox.sandbox_command(["gs", str(src)], ro_paths=(src,), rw_dirs=(out_dir,))
             self.assertEqual(wrapped[0], "/usr/bin/bwrap")
-            for flag in ("--die-with-parent", "--unshare-all", "--cap-drop", "ALL", "--ro-bind", "--bind"):
+            for flag in ("--die-with-parent", "--unshare-net", "--clearenv", "--cap-drop", "ALL", "--ro-bind", "--bind"):
                 self.assertIn(flag, wrapped)
             home_idx = wrapped.index("HOME")
             self.assertEqual(wrapped[home_idx + 1], "/tmp")
             self.assertNotEqual(wrapped[home_idx + 1], str(out_dir))
-            self.assertEqual(wrapped[-2:], ["gs", str(src)])
+            self.assertEqual(wrapped[-2:], ["/usr/bin/gs", str(src)])
+            self.assertNotIn("/etc", wrapped)
 
         with self.assertRaisesRegex(ValueError, "ro_paths or rw_dirs"):
             pdftools._run_tool(["true"], "true", "coreutils", pdftools.Job())
@@ -120,7 +127,7 @@ class SecurityHardeningTests(TemporaryHome):
         def only_gs(name):
             return "/usr/bin/gs" if name == "gs" else None
 
-        with patch.object(shutil, "which", side_effect=only_gs), \
+        with patch.object(pdftools, "system_tool", side_effect=only_gs), \
                 patch.object(pdftools, "_run_tool", side_effect=fake_run):
             pdftools.protect_pdf(src, out_prot, secret)
             pdftools.unlock_pdf(src, out_open, secret)
@@ -128,7 +135,7 @@ class SecurityHardeningTests(TemporaryHome):
         def only_qpdf(name):
             return "/usr/bin/qpdf" if name == "qpdf" else None
 
-        with patch.object(shutil, "which", side_effect=only_qpdf), \
+        with patch.object(pdftools, "system_tool", side_effect=only_qpdf), \
                 patch.object(pdftools, "_run_tool", side_effect=fake_run):
             pdftools.protect_pdf(src, self.home / "qprot.pdf", secret)
             pdftools.unlock_pdf(src, self.home / "qopen.pdf", secret)
@@ -150,7 +157,7 @@ class SecurityHardeningTests(TemporaryHome):
             Path(cmd[-1]).write_bytes(b"out")
             return "", ""
 
-        with patch.object(shutil, "which", return_value="/usr/bin/ffmpeg"), \
+        with patch.object(pdftools, "system_tool", return_value="/usr/bin/ffmpeg"), \
                 patch.object(mediatools, "_run_tool", side_effect=fake_run):
             mediatools.extract_audio(src, self.home / "a.mp3")
             mediatools.trim_or_compress_video(src, self.home / "b.mp4")
@@ -186,6 +193,33 @@ class SecurityHardeningTests(TemporaryHome):
                 imagetools.strip_exif([img_path], out_dir)
             with self.assertRaisesRegex(ValueError, "safe pixel limit"):
                 pdftools.images_to_pdf([img_path], self.home / "bomb.pdf")
+
+    def test_publish_loops_retry_only_on_output_exists(self):
+        from unittest.mock import MagicMock
+        from ame_toolkit.core import workflows
+
+        out_dir = self.home / "out"
+        out_dir.mkdir()
+        src = self.home / "in.txt"
+        src.write_text("x")
+        image = MagicMock()
+        image.save.side_effect = lambda path, **_: Path(path).write_bytes(b"img")
+        # A second call means the loop retried a non-collision error; fail loudly instead of hanging.
+        retried = AssertionError("retried a non-collision error")
+        cases = (
+            (imagetools, lambda: imagetools._save_new(image, out_dir, "a", ".png", "PNG", {})),
+            (workflows, lambda: workflows._publish_temp_to_dest(src, out_dir, set())),
+        )
+        for module, publish in cases:
+            with self.subTest(module=module.__name__):
+                with patch.object(module, "publish_new", side_effect=[ValueError("unsafe output"), retried]) as mock:
+                    with self.assertRaisesRegex(ValueError, "unsafe output"):
+                        publish()
+                self.assertEqual(mock.call_count, 1)
+                done = out_dir / f"{module.__name__}.done"
+                with patch.object(module, "publish_new", side_effect=[pdftools.OutputExists("taken"), done]) as mock:
+                    self.assertEqual(publish(), done)
+                self.assertEqual(mock.call_count, 2)
 
 
 if __name__ == "__main__":

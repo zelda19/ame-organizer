@@ -35,8 +35,6 @@ class Application(Adw.Application):
         if not self._css_loaded and (display := Gdk.Display.get_default()) is not None:
             icons = Gtk.IconTheme.get_for_display(display)
             icons.add_search_path(str(Path(__file__).resolve().parents[2] / "data"))
-            for root in GLib.get_system_data_dirs():
-                icons.add_search_path(str(Path(root) / "pixmaps"))
             provider = Gtk.CssProvider()
             provider.load_from_path(str(Path(__file__).with_name("style.css")))
             Gtk.StyleContext.add_provider_for_display(
@@ -505,7 +503,8 @@ class Window(Adw.ApplicationWindow):
     def _find_mascot(self):
         icon = f"{APP_ID}.png"
         locations = [Path(__file__).resolve().parents[2] / "data" / icon]
-        locations.extend(Path(root) / "pixmaps" / icon for root in GLib.get_system_data_dirs())
+        locations.extend(Path(root) / "icons/hicolor/512x512/apps" / icon
+                         for root in (GLib.get_user_data_dir(), *GLib.get_system_data_dirs()))
         return next((path for path in locations if path.is_file()), None)
 
     def _sync_theme_classes(self, is_dark: bool | None = None):
@@ -542,7 +541,7 @@ class Window(Adw.ApplicationWindow):
         prefs = replace(self.settings, appearance=target)
         try:
             settings.save(prefs)
-        except OSError as error:
+        except (OSError, ValueError) as error:
             self.error(f"Could not save appearance.\n{error}")
             return
         self.settings = prefs
@@ -754,7 +753,7 @@ class Window(Adw.ApplicationWindow):
         prefs = replace(self.settings, recent_tools=updated)
         try:
             settings.save(prefs)
-        except OSError:
+        except (OSError, ValueError):
             return
         self.settings = prefs
 

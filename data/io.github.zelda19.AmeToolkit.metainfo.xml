@@ -22,6 +22,9 @@
   <provides><binary>ame</binary></provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="2.2.1" date="2026-12-24" type="stable">
+      <description><p>Harden external file processing and private storage, preserve local Job Tracker data, and add a native Arch Linux source package.</p></description>
+    </release>
     <release version="2.2.0" date="2026-12-22" type="stable">
       <description><p>Job Tracker: offline SQLite job application tracker with Pipeline, Follow-Ups (Ghost Radar), lazy Statistics dashboard, inline status changes, wide side inspector / narrow detail dialog, batch ghost triage, non-overwriting CSV/Markdown/JSON exports, and the ame jobs CLI command.</p></description>
     </release>

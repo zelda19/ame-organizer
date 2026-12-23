@@ -7,12 +7,12 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import stat
 from tempfile import TemporaryDirectory
 import time
 from urllib.parse import urlsplit
 
-from .pdftools import ensure_new_output, make_temp_path, publish_new
+from ._private_state import check_sqlite_sidecars, open_private_file, private_directory
+from .pdftools import OutputExists, ensure_new_output, make_temp_path, publish_new
 
 STATUSES: tuple[str, ...] = (
     "Applied",
@@ -139,44 +139,22 @@ def jobs_path() -> Path:
     return root / "ame-toolkit/jobs.sqlite3"
 
 
-def _tighten_dir_mode(directory: Path) -> None:
-    try:
-        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return
-    except OSError as error:
-        raise ValueError(f"Unsafe job tracker directory: {directory}") from error
-    try:
-        info = os.fstat(fd)
-        if stat.S_IMODE(info.st_mode) != 0o700:
-            os.fchmod(fd, 0o700)
-    finally:
-        os.close(fd)
-
-
 @contextmanager
 def _database(*, write: bool = False, path: Path | None = None):
     path = path or jobs_path()
-    for parent in (path.parent, *path.parent.parents):
-        if parent.is_symlink():
-            raise ValueError(f"Unsafe job tracker directory: {parent}")
-    if write:
-        _tighten_dir_mode(path.parent)
-    for suffix in ("-journal", "-wal", "-shm"):
-        sidecar = path.with_name(path.name + suffix)
-        try:
-            side_info = sidecar.lstat()
-        except FileNotFoundError:
-            continue
-        if not stat.S_ISREG(side_info.st_mode) or side_info.st_nlink != 1:
-            raise ValueError(f"Unsafe job tracker sidecar: {sidecar}")
     try:
-        info = path.lstat()
+        private_directory(path.parent, write=False)
     except FileNotFoundError:
         yield None
         return
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise ValueError(f"Unsafe job tracker file: {path}")
+    if write:
+        private_directory(path.parent, write=True)
+    check_sqlite_sidecars(path)
+    try:
+        os.close(open_private_file(path, tighten=write))
+    except FileNotFoundError:
+        yield None
+        return
     mode = "rw" if write else "ro"
     with closing(sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=1)) as db, db:
         db.execute("PRAGMA foreign_keys = ON")
@@ -452,19 +430,17 @@ def _add_to_database(insert):
         if db is not None:
             return insert(db)
 
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    _tighten_dir_mode(path.parent)
+    private_directory(path.parent, write=True)
     # Publish the first database only after both the application and timeline are committed.
     with TemporaryDirectory(dir=path.parent) as directory:
         temporary = Path(directory) / path.name
-        os.close(os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        os.close(open_private_file(temporary, create=True))
         with _database(write=True, path=temporary) as db:
             app = insert(db)
         try:
             publish_new(temporary, path)
-        except ValueError:
-            if not (path.exists() or path.is_symlink()):
-                raise
+        except OutputExists:
+            pass
         else:
             return app
     # Another first add published before us. Insert into its database without replacing it.

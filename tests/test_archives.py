@@ -13,6 +13,8 @@ from tests.support import TemporaryHome
 
 from ame_toolkit import cli
 from ame_toolkit.core import archives
+from ame_toolkit.core.jobs import Cancelled, Job
+from ame_toolkit.core.pdftools import OutputExists
 
 
 class ArchivesTests(TemporaryHome):
@@ -113,8 +115,69 @@ class ArchivesTests(TemporaryHome):
             link.type = tarfile.SYMTYPE
             link.linkname = "../../outside"
             tf.addfile(link)
-        with self.assertRaisesRegex(ValueError, "escapes"):
+        with self.assertRaisesRegex(ValueError, "link or special file"):
             archives.extract_archive(bad_tar, dest)
+        self.assertEqual(list(dest.iterdir()), [])
+
+    def test_external_rejects_unsafe_outputs_and_cleans_stage(self):
+        source = self.home / "input.7z"
+        source.touch()
+        dest = self.home / "out"
+        dest.mkdir()
+
+        def hardlink(path):
+            original = path.with_name("original")
+            original.touch()
+            path.hardlink_to(original)
+
+        for make_entry in (lambda path: path.symlink_to("internal"), hardlink, os.mkfifo,
+                           lambda path: path.with_name(r"invalid\name").touch()):
+            with self.subTest(make_entry=make_entry), \
+                    patch.object(archives, "_list_with_external", return_value=()), \
+                    patch.object(archives, "system_tool", return_value="/usr/bin/7z"), \
+                    patch.object(archives, "_run_tool",
+                                 side_effect=lambda *args, rw_dirs, **kw: make_entry(rw_dirs[0] / "entry")):
+                with self.assertRaisesRegex(ValueError, "extracted archive entry"):
+                    archives.extract_archive(source, dest)
+                self.assertEqual(list(dest.iterdir()), [])
+
+    def test_atomic_extract_on_cancellation_and_destination_race(self):
+        source = self.home / "input.zip"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("one.txt", "one")
+            archive.writestr("two.txt", "two")
+        dest = self.home / "out"
+        dest.mkdir()
+        job = Job(lambda index, total, path: job.cancel() if index else None)
+        with self.assertRaises(Cancelled):
+            archives.extract_archive(source, dest, job=job)
+        self.assertEqual(list(dest.iterdir()), [])
+
+        def race(parent, stem):
+            output = parent / stem
+            output.mkdir()
+            (output / "untouched").touch()
+            return output
+
+        with patch.object(archives, "_unique_extract_dir", side_effect=race):
+            with self.assertRaises(OutputExists):
+                archives.extract_archive(source, dest)
+        self.assertEqual(list(dest.iterdir()), [dest / "input"])
+        self.assertEqual(list((dest / "input").iterdir()), [dest / "input/untouched"])
+
+    def test_direct_extraction_publishes_at_most_one_top_level_entry(self):
+        source = self.home / "input.zip"
+        dest = self.home / "out"
+        dest.mkdir()
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("data/one.txt", "one")
+            archive.writestr("data/two.txt", "two")
+        self.assertEqual(archives.extract_archive(source, dest, subfolder=False), (dest, 2))
+        with zipfile.ZipFile(source, "a") as archive:
+            archive.writestr("outside.txt", "outside")
+        with self.assertRaisesRegex(ValueError, "require an extraction subfolder"):
+            archives.extract_archive(source, dest, subfolder=False)
+        self.assertEqual(list(dest.iterdir()), [dest / "data"])
 
     def test_create_tar_gz_and_tar_zst_and_cli(self):
         sample = self.home / "hello.txt"
@@ -132,7 +195,13 @@ class ArchivesTests(TemporaryHome):
         self.assertEqual(code, 0)
         self.assertIn("hello.txt", out_buf.getvalue())
 
-        if shutil.which("zstd") and (shutil.which("bsdtar") or shutil.which("tar")):
+        from ame_toolkit.core import sandbox
+
+        if (
+            sandbox.is_bwrap_available()
+            and sandbox.system_tool("zstd")
+            and (sandbox.system_tool("bsdtar") or sandbox.system_tool("tar"))
+        ):
             tzst = self.home / "hello.tar.zst"
             archives.create_archive([sample], tzst, fmt="tar.zst")
             zinfo = archives.inspect_archive(tzst)

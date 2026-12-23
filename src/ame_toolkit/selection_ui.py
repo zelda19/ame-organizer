@@ -1,4 +1,3 @@
-from shutil import which
 from threading import Thread
 
 from gi.repository import Adw, Gio, GLib, Gtk
@@ -103,9 +102,16 @@ class SelectionDialog(Adw.Dialog):
             self._check_pending()
 
         def worker():
+            from .core.sandbox import is_bwrap_available, system_tool
             items = [inspect_input(path) for path in paths]
-            GLib.idle_add(checked, items, which("pdfunite") is not None, check_image_tools(),
-                          bool(which("ffmpeg") and which("ffprobe")))
+            sandbox_ok = is_bwrap_available()
+            GLib.idle_add(
+                checked,
+                items,
+                sandbox_ok and system_tool("pdfunite") is not None,
+                check_image_tools(),
+                sandbox_ok and bool(system_tool("ffmpeg") and system_tool("ffprobe")),
+            )
 
         Thread(target=worker, name="ame-selection", daemon=True).start()
 

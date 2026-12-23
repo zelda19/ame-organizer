@@ -9,7 +9,11 @@ from tests.support import TemporaryHome
 from tests.test_media import _make_text_pdf
 
 from ame_toolkit import cli
-from ame_toolkit.core import workflows
+from ame_toolkit.core import sandbox, workflows
+
+
+def _have_sandboxed(*tools: str) -> bool:
+    return sandbox.is_bwrap_available() and all(sandbox.system_tool(t) for t in tools)
 from ame_toolkit.core.jobs import Cancelled, Job
 
 try:
@@ -19,6 +23,19 @@ except ImportError:
 
 
 class WorkflowTests(TemporaryHome):
+    def test_workflow_store_rejects_link_without_changing_target(self):
+        target = self.downloads / "workflows.json"
+        target.write_text("{}")
+        store = workflows.workflows_file()
+        store.parent.mkdir(parents=True)
+        store.symlink_to(target)
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            workflows.list_workflows()
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            workflows.duplicate_workflow("prepare-resume")
+        self.assertEqual(target.read_text(), "{}")
+        self.assertTrue(store.is_symlink())
+
     def test_builtin_workflows_and_allowlist(self):
         items = workflows.list_workflows()
         ids = {wf.id for wf in items}
@@ -156,7 +173,7 @@ class WorkflowTests(TemporaryHome):
         with Image.open(result.outputs[0]) as cleaned:
             self.assertNotIn(0x010E, cleaned.getexif())
 
-    @unittest.skipUnless(shutil.which("pdfunite") and shutil.which("gs"), "poppler/gs not installed")
+    @unittest.skipUnless(_have_sandboxed("pdfunite", "gs"), "poppler, gs, and usable bubblewrap required")
     def test_run_submit_schoolwork_pdf_merge_and_compress(self):
         one = _make_text_pdf(self.home / "part1.pdf", "Part one")
         two = _make_text_pdf(self.home / "part2.pdf", "Part two")
@@ -174,7 +191,7 @@ class WorkflowTests(TemporaryHome):
         self.assertEqual(one.read_bytes(), orig1)
         self.assertEqual(two.read_bytes(), orig2)
 
-    @unittest.skipUnless(shutil.which("pdfunite") and shutil.which("gs") and Image is not None,
+    @unittest.skipUnless(_have_sandboxed("pdfunite", "gs") and Image is not None,
                          "poppler, ghostscript, and Pillow required")
     def test_run_submit_schoolwork_mixed_pdf_and_image_merges_to_one_pdf(self):
         pdf = _make_text_pdf(self.home / "essay.pdf", "Essay text")

@@ -6,6 +6,6 @@ Exec=ame --open %U
 Icon=io.github.zelda19.AmeToolkit
 Terminal=false
 Categories=Utility;FileTools;
-MimeType=application/pdf;application/zip;application/x-7z-compressed;application/x-tar;application/gzip;application/zstd;image/png;image/jpeg;image/webp;application/vnd.openxmlformats-officedocument.wordprocessingml.document;video/mp4;video/x-matroska;
+MimeType=application/pdf;application/zip;application/x-7z-compressed;application/vnd.rar;application/x-tar;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-bzip2-compressed-tar;application/x-zstd-compressed-tar;image/png;image/jpeg;image/webp;application/vnd.openxmlformats-officedocument.wordprocessingml.document;video/mp4;video/x-matroska;video/quicktime;video/webm;video/x-msvideo;
 Keywords=Files;Downloads;Storage;Backup;Organizer;Services;History;Notes;Projects;Git;Duplicates;Rename;
 StartupNotify=true

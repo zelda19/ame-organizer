@@ -10,6 +10,7 @@ import stat
 import subprocess
 import time
 
+from ._private_state import check_sqlite_sidecars, open_private_file, private_directory
 from .jobs import Job
 
 
@@ -38,25 +39,22 @@ def workspace_path() -> Path:
 @contextmanager
 def _database(*, write=False):
     path = workspace_path()
-    if path.parent.is_symlink():
-        raise ValueError(f"Unsafe workspace directory: {path.parent}")
-    if write:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(fd)
     try:
-        info = path.lstat()
+        private_directory(path.parent, write=write)
     except FileNotFoundError:
         if write:
             raise
         yield None
         return
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise ValueError(f"Unsafe workspace file: {path}")
+    try:
+        fd = open_private_file(path, create=write, tighten=write)
+    except FileNotFoundError:
+        if write:
+            raise
+        yield None
+        return
+    os.close(fd)
+    check_sqlite_sidecars(path)
     mode = "rw" if write else "ro"
     with closing(sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=1)) as db, db:
         if write:

@@ -245,7 +245,9 @@ class WorkspaceUpgradeTests(unittest.TestCase):
             self.assertEqual(code, 130)
             self.assertIn("Cancelled", err)
 
-            if shutil.which("pdfunite") and shutil.which("pdftotext"):
+            from ame_toolkit.core import sandbox
+
+            if sandbox.is_bwrap_available() and sandbox.system_tool("pdfunite") and sandbox.system_tool("pdftotext"):
                 from tests.test_media import _make_text_pdf
                 a = _make_text_pdf(root / "a.pdf", "Alpha")
                 b = _make_text_pdf(root / "b.pdf", "Beta")

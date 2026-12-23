@@ -3,7 +3,7 @@ import io
 from pathlib import Path
 
 from .jobs import Job
-from .pdftools import make_temp_path, publish_new, require_output_dir, require_regular_file
+from .pdftools import OutputExists, make_temp_path, publish_new, require_output_dir, require_regular_file
 
 ALLOWED_FORMATS = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}
 TARGET_IMAGE_FORMATS = ("JPEG", "WEBP")
@@ -68,7 +68,7 @@ def _save_new(image, output_dir: Path, stem: str, suffix: str, fmt: str, save_kw
             dest = unique_output_path(output_dir, stem, suffix)
             try:
                 return publish_new(temp_path, dest)
-            except ValueError:
+            except OutputExists:
                 continue
     finally:
         temp_path.unlink(missing_ok=True)
@@ -338,7 +338,7 @@ def compress_image_to_target(
             try:
                 out = publish_new(temp_path, dest)
                 break
-            except ValueError:
+            except OutputExists:
                 continue
     finally:
         temp_path.unlink(missing_ok=True)

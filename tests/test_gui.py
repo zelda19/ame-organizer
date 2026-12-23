@@ -754,6 +754,29 @@ class WindowTests(TemporaryHome):
             self.wait(lambda: self.window.job is None)
         self.assertIn("Showing first 500 of 600 entries", self.page_text(arch._extract_result))
 
+    def test_settings_distinguishes_missing_backends_from_unusable_sandbox(self):
+        from gi.repository import Adw
+
+        bins = {"bwrap", "7z", "ffmpeg"}
+        def fake_tool(name):
+            return f"/usr/bin/{name}" if name in bins else None
+
+        with patch("ame_toolkit.core.sandbox.system_tool", side_effect=fake_tool), \
+                patch("ame_toolkit.core.pdftools.system_tool", side_effect=fake_tool), \
+                patch("ame_toolkit.core.sandbox.bwrap_path", return_value="/usr/bin/bwrap"), \
+                patch("ame_toolkit.core.sandbox.is_bwrap_available", return_value=False):
+            self.window.navigate("Settings")
+            self.click(self.window.pages["Settings"], "Refresh status")
+
+        statuses = {
+            row.get_title(): row.get_subtitle()
+            for row in self.widgets(self.window.pages["Settings"], Adw.ActionRow)
+        }
+        self.assertIn("Installed but unavailable", statuses["Bubblewrap sandbox (bwrap)"])
+        self.assertEqual(statuses["7-Zip (7z)"], "Installed · requires working Bubblewrap")
+        self.assertEqual(statuses["FFmpeg (ffmpeg/ffprobe)"], "Missing (install: ffmpeg)")
+        self.assertEqual(statuses["RAR (unrar)"], "Missing (install: unrar)")
+
     def test_v202_ergonomics_chaining_queues_palette_and_tarbomb(self):
         from pathlib import Path
         from gi.repository import Gtk
@@ -844,7 +867,8 @@ class WindowTests(TemporaryHome):
             _make_text_pdf(path, f"Page {index}")
         originals = [path.read_bytes() for path in paths]
         extra = self.home / "missing.pdf"
-        with patch("ame_toolkit.selection_ui.which", return_value="/usr/bin/pdfunite"):
+        with patch("ame_toolkit.core.sandbox.system_tool", side_effect=lambda name: f"/usr/bin/{name}"), \
+                patch("ame_toolkit.core.sandbox.is_bwrap_available", return_value=True):
             self.assertTrue(docs._handle_drop((*paths, extra, paths[0])))
             self.wait(lambda: isinstance(self.window.get_visible_dialog(), SelectionDialog))
             review = self.window.get_visible_dialog()

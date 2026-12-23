@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 import stat
 
+from ._private_state import check_sqlite_sidecars, open_private_file, private_directory
 from .jobs import Job
 
 
@@ -26,14 +27,14 @@ def history_path() -> Path:
 
 
 def open_history(path: Path, *, readonly=False):
-    check_directory(path.parent)
-    if os.path.lexists(path) and not stat.S_ISREG(path.lstat().st_mode):
-        raise ValueError(f"Unsafe history file: {path}")
+    private_directory(path.parent, write=not readonly)
+    if os.path.lexists(path) or not readonly:
+        os.close(open_private_file(path, create=not readonly, tighten=not readonly))
+    check_sqlite_sidecars(path)
     if readonly:
         history = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
         history.row_factory = sqlite3.Row
         return history
-    path.parent.mkdir(parents=True, exist_ok=True)
     history = sqlite3.connect(path)
     try:
         history.row_factory = sqlite3.Row

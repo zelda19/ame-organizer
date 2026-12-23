@@ -1,6 +1,5 @@
 from enum import IntEnum
 from pathlib import Path
-from shutil import which
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic
@@ -59,7 +58,10 @@ class FramesPanel(Gtk.Box):
         self._extracting = False
         self._closed = False
         self._showing = False
-        self.available = bool(which("ffmpeg") and which("ffprobe"))
+        from .core.sandbox import is_bwrap_available, system_tool
+        self.available = bool(
+            system_tool("ffmpeg") and system_tool("ffprobe") and is_bwrap_available()
+        )
         self.window.connect("unmap", self._close)
         self.window.connect("destroy", self._close)
         self.connect("unmap", lambda *_: self.stop_playback())

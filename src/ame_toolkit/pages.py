@@ -40,13 +40,6 @@ def _drive_button(text, action, tooltip):
 
 
 def _mascot_image(size=64):
-    icon = "io.github.zelda19.AmeToolkit.png"
-    locations = [Path(__file__).resolve().parents[2] / "data" / icon]
-    locations.extend(Path(root) / "pixmaps" / icon for root in GLib.get_system_data_dirs())
-    mascot = next((path for path in locations if path.is_file()), None)
-    if mascot:
-        return Gtk.Image(file=str(mascot), pixel_size=size, valign=Gtk.Align.CENTER,
-                         css_classes=["hub-mascot"])
     return Gtk.Image(icon_name="io.github.zelda19.AmeToolkit", pixel_size=size,
                      valign=Gtk.Align.CENTER, css_classes=["hub-mascot"])
 
@@ -652,37 +645,74 @@ class Preferences(Page):
         self.appearance.connect("notify::selected", self.appearance_changed)
 
     def refresh_backends(self, *, refresh: bool = False):
-        import shutil
         from .core.imagetools import check_image_tools
         from .core.pdftools import check_pdf_tools
-        from .core.sandbox import is_bwrap_available, reset_sandbox_cache
+        from .core.sandbox import bwrap_path, is_bwrap_available, reset_sandbox_cache, system_tool
 
         if refresh:
             reset_sandbox_cache()
         pdf_tools = check_pdf_tools(refresh=refresh)
+        bwrap_installed = bwrap_path() is not None
+        sandbox_ok = is_bwrap_available()
+
+        def parser_status(installed: bool, pkg: str) -> tuple[bool, str]:
+            if not installed:
+                return False, f"Missing (install: {pkg})"
+            if not sandbox_ok:
+                return False, "Installed · requires working Bubblewrap"
+            return True, "Available"
+
+        if not bwrap_installed:
+            bwrap_row = ("Bubblewrap sandbox (bwrap)", False, "Missing (install: bubblewrap)")
+        elif not sandbox_ok:
+            bwrap_row = (
+                "Bubblewrap sandbox (bwrap)",
+                False,
+                "Installed but unavailable (enable unprivileged user namespaces)",
+            )
+        else:
+            bwrap_row = ("Bubblewrap sandbox (bwrap)", True, "Available")
+
         items = (
-            ("Bubblewrap sandbox (bwrap)", is_bwrap_available(), "bubblewrap"),
-            ("LibreOffice (soffice)", pdf_tools["soffice"], "libreoffice-fresh"),
-            ("Ghostscript (gs)", pdf_tools["gs"], "ghostscript"),
+            bwrap_row,
+            ("LibreOffice (soffice)", *parser_status(pdf_tools["soffice"], "libreoffice-fresh")),
+            ("Ghostscript (gs)", *parser_status(pdf_tools["gs"], "ghostscript")),
             (
                 "Poppler (pdfunite/pdftotext/pdftoppm/pdfimages)",
-                all(pdf_tools[k] for k in ("pdfunite", "pdftotext", "pdftoppm", "pdfimages")),
-                "poppler",
+                *parser_status(
+                    all(pdf_tools[k] for k in ("pdfunite", "pdftotext", "pdftoppm", "pdfimages")),
+                    "poppler",
+                ),
             ),
-            ("FFmpeg", shutil.which("ffmpeg") is not None, "ffmpeg"),
             (
-                "Archive tools (bsdtar/7z/unrar/zstd)",
-                any(shutil.which(k) is not None for k in ("bsdtar", "7z", "unrar", "zstd")),
-                "libarchive p7zip unrar zstd",
+                "FFmpeg (ffmpeg/ffprobe)",
+                *parser_status(
+                    system_tool("ffmpeg") is not None and system_tool("ffprobe") is not None,
+                    "ffmpeg",
+                ),
             ),
-            ("Pillow", check_image_tools(), "python-pillow"),
-            ("qpdf", pdf_tools["qpdf"], "qpdf"),
-            ("pdf2docx", pdf_tools["pdf2docx"], "python-pdf2docx (AUR / pip)"),
+            (
+                "7-Zip (7z)",
+                *parser_status(system_tool("7z") is not None, "7zip"),
+            ),
+            (
+                "RAR (unrar)",
+                *parser_status(system_tool("unrar") is not None, "unrar"),
+            ),
+            (
+                "Archive tools (bsdtar/zstd)",
+                *parser_status(
+                    system_tool("bsdtar") is not None and system_tool("zstd") is not None,
+                    "libarchive zstd",
+                ),
+            ),
+            ("Pillow", check_image_tools(), "Available" if check_image_tools() else "Missing (install: python-pillow)"),
+            ("qpdf", *parser_status(pdf_tools["qpdf"], "qpdf")),
+            ("pdf2docx", pdf_tools["pdf2docx"], "Available" if pdf_tools["pdf2docx"] else "Missing (install: python-pdf2docx (AUR / pip))"),
         )
         clear(self.backends_box)
         rows = []
-        for title, available, pkg in items:
-            status = "Available" if available else f"Missing (install: {pkg})"
+        for title, available, status in items:
             item = row(title, status)
             item.add_prefix(Gtk.Image(
                 icon_name="object-select-symbolic" if available else "dialog-warning-symbolic",
@@ -721,7 +751,7 @@ class Preferences(Page):
         prefs = replace(self.window.settings, **changes)
         try:
             settings.save(prefs)
-        except OSError as error:
+        except (OSError, ValueError) as error:
             self.window.error(f"Could not save preferences.\n{error}")
         else:
             self.window.settings = prefs

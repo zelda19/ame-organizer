@@ -20,7 +20,11 @@ from ame_toolkit.core.frames import (
 from ame_toolkit.core.jobs import Cancelled, Job
 
 
-HAVE_VIDEO_TOOLS = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+from ame_toolkit.core import sandbox
+
+HAVE_VIDEO_TOOLS = bool(
+    sandbox.system_tool("ffmpeg") and sandbox.system_tool("ffprobe") and sandbox.is_bwrap_available()
+)
 
 
 def make_video(path, *, rate=30, duration=10, frames=None, size="96x64", vfr=False,
@@ -63,6 +67,37 @@ class FrameOptionsTests(TemporaryHome):
         with patch("ame_toolkit.core.pdftools.shutil.which", return_value=None):
             with self.assertRaisesRegex(ValueError, "requires ffprobe"):
                 probe_video(path)
+
+
+class FrameErrorHandlingTests(TemporaryHome):
+    def test_read_progress_skips_non_integer_frame_lines(self):
+        import io
+
+        reader = io.BytesIO(b"frame=3\nframe=N/A\nframe=7\nframe=9")
+        self.assertEqual(frame_tools._read_progress(reader, 0), 7)
+        self.assertEqual(reader.read(), b"frame=9")
+
+    def test_preview_falls_back_to_ordinal_decode_when_exact_seek_fails(self):
+        from unittest.mock import MagicMock
+
+        info = MagicMock(path=self.home / "clip.mp4", stream=0)
+        index = MagicMock()
+        index.seek_pts.return_value = 2_000_000
+        index.time.return_value = 2.0
+        calls = []
+
+        def fake_run(command, *_args, **_kwargs):
+            calls.append(command)
+            if len(calls) == 1:
+                raise ValueError("ffmpeg failed")
+            Path(command[-1]).write_bytes(b"png")
+            return "", ""
+
+        with patch.object(frame_tools, "_require_tool", return_value="/usr/bin/ffmpeg"), \
+                patch.object(frame_tools, "_run_tool", side_effect=fake_run):
+            data, elapsed = preview_frame(info, index, 60, 2.0, Job())
+        self.assertEqual((data, elapsed), (b"png", 2.0))
+        self.assertEqual(len(calls), 2)
 
 
 @skipUnless(HAVE_VIDEO_TOOLS, "FFmpeg and FFprobe are required")
@@ -151,7 +186,7 @@ class FrameExtractionTests(TemporaryHome):
         with patch("ame_toolkit.core.frames.shutil.disk_usage",
                    side_effect=[real, real._replace(free=1024)]), \
                 patch("ame_toolkit.core.frames.monotonic", side_effect=count()):
-            with self.assertRaisesRegex(ValueError, "low on space"):
+            with self.assertRaisesRegex(ValueError, r"low on space|scratch space is low"):
                 extract_frames(self.video, output, info=info)
         self.assertEqual(list(output.iterdir()), [])
 

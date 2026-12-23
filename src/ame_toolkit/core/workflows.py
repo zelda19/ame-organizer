@@ -2,7 +2,6 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-import json
 import math
 import os
 from pathlib import Path
@@ -11,6 +10,7 @@ import shutil
 import tempfile
 from typing import Any
 
+from ._private_state import read_json, write_json
 from .archives import CREATE_FORMATS, create_archive
 from .drop import IMAGE_EXTENSIONS
 from .frames import VIDEO_EXTENSIONS
@@ -32,6 +32,7 @@ from .pdftools import (
     make_temp_path,
     merge_pdfs,
     office_to_pdf,
+    OutputExists,
     publish_new,
     require_output_dir,
 )
@@ -354,9 +355,8 @@ def _deserialize_workflow(raw: Any, *, builtin_hint: bool = False) -> Workflow:
 
 
 def _load_store() -> tuple[dict[str, Workflow], list[Workflow]]:
-    target = workflows_file()
     try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
+        raw = read_json(workflows_file())
     except FileNotFoundError:
         return {}, []
     if not isinstance(raw, dict):
@@ -399,22 +399,12 @@ def _load_store() -> tuple[dict[str, Workflow], list[Workflow]]:
 
 
 def _save_store(overrides: dict[str, Workflow], custom: list[Workflow]) -> None:
-    target = workflows_file()
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     payload = {
         "version": _SCHEMA_VERSION,
         "overrides": {wf_id: _serialize_workflow(wf) for wf_id, wf in overrides.items()},
         "custom": [_serialize_workflow(wf) for wf in custom],
     }
-    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False, mode="w", encoding="utf-8") as tmp:
-        tmp_path = Path(tmp.name)
-        try:
-            json.dump(payload, tmp, indent=2)
-            tmp.write("\n")
-            tmp.close()
-            tmp_path.replace(target)
-        finally:
-            tmp_path.unlink(missing_ok=True)
+    write_json(workflows_file(), payload)
 
 
 def list_workflows() -> tuple[Workflow, ...]:
@@ -859,7 +849,7 @@ def _publish_temp_to_dest(src: Path, dest_dir: Path, reserved: set[Path] | _Name
             dest = _reserve_unique(dest_dir, src.stem, src.suffix, reserved)
             try:
                 return publish_new(staged, dest)
-            except ValueError:
+            except OutputExists:
                 continue
     finally:
         staged.unlink(missing_ok=True)

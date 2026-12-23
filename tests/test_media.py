@@ -5,7 +5,11 @@ from unittest.mock import patch
 
 from tests.support import TemporaryHome
 
-from ame_toolkit.core import imagetools, pdftools
+from ame_toolkit.core import imagetools, pdftools, sandbox
+
+
+def _have_sandboxed(*tools: str) -> bool:
+    return sandbox.is_bwrap_available() and all(sandbox.system_tool(t) for t in tools)
 
 try:
     from PIL import Image
@@ -98,7 +102,7 @@ class PdfToolsTests(TemporaryHome):
             with self.assertRaisesRegex(ValueError, "Pillow"):
                 pdftools.images_to_pdf([img], self.home / "img.pdf")
 
-    @unittest.skipUnless(shutil.which("pdfunite") and shutil.which("pdftotext"), "poppler not installed")
+    @unittest.skipUnless(_have_sandboxed("pdfunite", "pdftotext"), "poppler and usable bubblewrap required")
     def test_merge_and_extract_text(self):
         one = _make_text_pdf(self.home / "one.pdf", "First page text")
         two = _make_text_pdf(self.home / "two.pdf", "Second page text")
@@ -113,7 +117,7 @@ class PdfToolsTests(TemporaryHome):
         self.assertIn("Second page text", text)
         self.assertEqual(txt_out.read_text(encoding="utf-8"), text)
 
-    @unittest.skipUnless(shutil.which("gs"), "ghostscript not installed")
+    @unittest.skipUnless(_have_sandboxed("gs"), "ghostscript and usable bubblewrap required")
     def test_compress_pdf(self):
         src = _make_text_pdf(self.home / "src.pdf", "Compress me please")
         dest = self.home / "compressed.pdf"
@@ -134,7 +138,7 @@ class PdfToolsTests(TemporaryHome):
         result = pdftools.images_to_pdf([rgb, rgba], out)
         self.assertEqual(result, out)
         self.assertTrue(out.read_bytes().startswith(b"%PDF-"))
-        if shutil.which("pdftotext"):
+        if _have_sandboxed("pdftotext"):
             pdftools.extract_text(out)
 
 
@@ -193,7 +197,7 @@ class ImageToolsTests(TemporaryHome):
         with self.assertRaisesRegex(ValueError, "Specify a max size"):
             imagetools.resize_images([src], out_dir)
 
-    @unittest.skipUnless(shutil.which("gs"), "ghostscript not installed")
+    @unittest.skipUnless(_have_sandboxed("gs"), "ghostscript and usable bubblewrap required")
     def test_compress_pdf_percent_dir_and_mode(self):
         src = _make_text_pdf(self.home / "src.pdf", "Percent dir test")
         target_dir = self.home / "100% done"
@@ -205,7 +209,7 @@ class ImageToolsTests(TemporaryHome):
         self.assertEqual(before, src.stat().st_size)
         self.assertEqual(dest.stat().st_mode & 0o777, 0o644)
 
-    @unittest.skipUnless(shutil.which("pdfunite") and shutil.which("pdftotext"), "poppler not installed")
+    @unittest.skipUnless(_have_sandboxed("pdfunite", "pdftotext"), "poppler and usable bubblewrap required")
     def test_leading_dash_filename(self):
         import os
 
@@ -232,7 +236,10 @@ class ImageToolsTests(TemporaryHome):
         timer = threading.Timer(0.15, job.cancelled.set)
         timer.start()
         try:
-            with self.assertRaises(Cancelled):
+            with (
+                patch.object(pdftools, "sandbox_command", side_effect=lambda cmd, **_: list(cmd)),
+                self.assertRaises(Cancelled),
+            ):
                 pdftools._run_tool(
                     [sys.executable, "-c", "import time; time.sleep(10)"],
                     "python",
@@ -369,7 +376,7 @@ class ImageToolsTests(TemporaryHome):
         with self.assertRaisesRegex(ValueError, "90, 180, or 270"):
             pdftools.rotate_pdf(pdf, self.home / "rot.pdf", 45)
 
-    @unittest.skipUnless(shutil.which("pdfseparate") and shutil.which("pdfunite") and shutil.which("pdftoppm") and shutil.which("gs"), "poppler/gs not installed")
+    @unittest.skipUnless(_have_sandboxed("pdfseparate", "pdfunite", "pdftoppm", "gs"), "poppler, gs, and usable bubblewrap required")
     def test_split_rotate_render_and_protect_unlock_pdf(self):
         p1 = _make_text_pdf(self.home / "p1.pdf", "Page One")
         p2 = _make_text_pdf(self.home / "p2.pdf", "Page Two")
@@ -393,7 +400,10 @@ class ImageToolsTests(TemporaryHome):
         unlocked = pdftools.unlock_pdf(prot, self.home / "open.pdf", "s3cr3t")
         self.assertIn("Page One", pdftools.extract_text(unlocked))
 
-    @unittest.skipUnless(shutil.which("soffice") or shutil.which("libreoffice"), "LibreOffice not installed")
+    @unittest.skipUnless(
+        sandbox.is_bwrap_available() and (sandbox.system_tool("soffice") or sandbox.system_tool("libreoffice")),
+        "LibreOffice and usable bubblewrap required",
+    )
     def test_office_to_pdf_and_pdf_to_word_isolated(self):
         txt = self.home / "note.rtf"
         txt.write_text(r"{\rtf1\ansi Hello LibreOffice\par}", encoding="utf-8")
@@ -449,7 +459,7 @@ class ImageToolsTests(TemporaryHome):
         with self.assertRaisesRegex(ValueError, "Unsupported size unit"):
             pdftools.parse_target_bytes(2, "GB")
 
-    @unittest.skipUnless(shutil.which("gs"), "ghostscript not installed")
+    @unittest.skipUnless(_have_sandboxed("gs"), "ghostscript and usable bubblewrap required")
     def test_compress_pdf_to_target_reached_and_unreachable(self):
         src = _make_text_pdf(self.home / "target_src.pdf", "Target compression test content")
         orig_bytes = src.read_bytes()
@@ -468,7 +478,7 @@ class ImageToolsTests(TemporaryHome):
         self.assertGreater(after_tiny, 10)
         self.assertTrue(tiny_out.is_file())
 
-    @unittest.skipUnless(shutil.which("gs") and Image is not None, "ghostscript and Pillow required")
+    @unittest.skipUnless(_have_sandboxed("gs") and Image is not None, "ghostscript, Pillow, and usable bubblewrap required")
     def test_compress_image_backed_pdf_reaches_200kb_target(self):
         import random
 

@@ -15,9 +15,12 @@ from .pdftools import (
     ensure_new_output,
     make_temp_path,
     publish_new,
+    publish_parsed_file,
     require_output_dir,
     require_regular_file,
+    staging_directory,
 )
+from .sandbox import system_tool
 
 SKIP_DEV_CACHES = frozenset({".git", "node_modules", ".venv", "target", "__pycache__", ".cache"})
 CREATE_FORMATS = ("zip", "tar.gz", "tar.zst")
@@ -81,11 +84,11 @@ def count_top_level_items(entries: tuple[ArchiveEntry, ...]) -> int:
 
 def check_archive_tools() -> dict[str, bool]:
     return {
-        "bsdtar": shutil.which("bsdtar") is not None,
-        "7z": shutil.which("7z") is not None,
-        "unrar": shutil.which("unrar") is not None,
-        "zstd": shutil.which("zstd") is not None,
-        "tar": shutil.which("tar") is not None,
+        "bsdtar": system_tool("bsdtar") is not None,
+        "7z": system_tool("7z") is not None,
+        "unrar": system_tool("unrar") is not None,
+        "zstd": system_tool("zstd") is not None,
+        "tar": system_tool("tar") is not None,
     }
 
 
@@ -141,17 +144,6 @@ def _is_within(target: Path, root: Path) -> bool:
     return norm_target == norm_root or norm_target.startswith(norm_root + os.sep)
 
 
-def _check_link_target(member_dest: Path, linkname: str, root: Path):
-    if "\x00" in linkname:
-        raise ValueError(f"Unsafe link target in archive: {linkname!r}")
-    norm_link = linkname.replace("\\", "/")
-    if norm_link.startswith("/") or re.match(r"^[A-Za-z]:", norm_link):
-        raise ValueError(f"Unsafe absolute link target in archive: {linkname}")
-    resolved = Path(os.path.normpath(str(member_dest.parent / norm_link)))
-    if not _is_within(resolved, root):
-        raise ValueError(f"Archive link escapes extraction root: {linkname}")
-
-
 def _check_free_space(destination: Path, required_bytes: int):
     if required_bytes <= 0:
         return
@@ -176,14 +168,14 @@ def _unique_extract_dir(parent: Path, stem: str) -> Path:
 
 def _list_with_external(src: Path, kind: str, job: Job) -> tuple[ArchiveEntry, ...]:
     if kind == "tar.zst":
-        if bsdtar := shutil.which("bsdtar"):
+        if bsdtar := system_tool("bsdtar"):
             stdout, _ = _run_tool([bsdtar, "-tf", str(src)], "bsdtar", "libarchive", job, ro_paths=(src,))
             return tuple(
                 ArchiveEntry(line, 0, line.endswith("/"))
                 for line in stdout.splitlines() if line
             )
-        if shutil.which("tar") and shutil.which("zstd"):
-            tar_bin = shutil.which("tar")
+        if system_tool("tar") and system_tool("zstd"):
+            tar_bin = system_tool("tar")
             stdout, _ = _run_tool([tar_bin, "--zstd", "-tf", str(src)], "tar", "tar + zstd", job, ro_paths=(src,))
             return tuple(
                 ArchiveEntry(line, 0, line.endswith("/"))
@@ -191,24 +183,24 @@ def _list_with_external(src: Path, kind: str, job: Job) -> tuple[ArchiveEntry, .
             )
         raise ValueError("Reading .tar.zst requires bsdtar (libarchive) or tar + zstd.")
     if kind == "7z":
-        if sevenz := shutil.which("7z"):
-            stdout, _ = _run_tool([sevenz, "l", "-slt", "--", str(src)], "7z", "p7zip", job, ro_paths=(src,))
+        if sevenz := system_tool("7z"):
+            stdout, _ = _run_tool([sevenz, "l", "-slt", "--", str(src)], "7z", "7zip", job, ro_paths=(src,))
             return _parse_7z_slt(stdout)
-        if bsdtar := shutil.which("bsdtar"):
+        if bsdtar := system_tool("bsdtar"):
             stdout, _ = _run_tool([bsdtar, "-tf", str(src)], "bsdtar", "libarchive", job, ro_paths=(src,))
             return tuple(ArchiveEntry(line, 0, line.endswith("/")) for line in stdout.splitlines() if line)
-        raise ValueError("Reading .7z archives requires 7z (p7zip) or bsdtar (libarchive).")
+        raise ValueError("Reading .7z archives requires 7z (7zip) or bsdtar (libarchive).")
     if kind == "rar":
-        if unrar := shutil.which("unrar"):
+        if unrar := system_tool("unrar"):
             stdout, _ = _run_tool([unrar, "lb", "--", str(src)], "unrar", "unrar", job, ro_paths=(src,))
             return tuple(ArchiveEntry(line, 0, line.endswith("/")) for line in stdout.splitlines() if line)
-        if bsdtar := shutil.which("bsdtar"):
+        if bsdtar := system_tool("bsdtar"):
             stdout, _ = _run_tool([bsdtar, "-tf", str(src)], "bsdtar", "libarchive", job, ro_paths=(src,))
             return tuple(ArchiveEntry(line, 0, line.endswith("/")) for line in stdout.splitlines() if line)
-        if sevenz := shutil.which("7z"):
-            stdout, _ = _run_tool([sevenz, "l", "-slt", "--", str(src)], "7z", "p7zip", job, ro_paths=(src,))
+        if sevenz := system_tool("7z"):
+            stdout, _ = _run_tool([sevenz, "l", "-slt", "--", str(src)], "7z", "7zip", job, ro_paths=(src,))
             return _parse_7z_slt(stdout)
-        raise ValueError("Reading .rar archives requires unrar, bsdtar (libarchive), or 7z (p7zip).")
+        raise ValueError("Reading .rar archives requires unrar, bsdtar (libarchive), or 7z (7zip).")
     raise ValueError(f"Unsupported archive format: {kind}")
 
 
@@ -287,10 +279,9 @@ def _extract_zip_safe(src: Path, root: Path, job: Job) -> tuple[Path, int]:
             job.check()
             job.step(index, len(targets), dest)
             unix_mode = member.external_attr >> 16
-            if stat.S_ISLNK(unix_mode):
-                link_target = zf.read(member).decode("utf-8", errors="replace")
-                _check_link_target(dest, link_target, root)
-                continue
+            expected = stat.S_IFDIR if member.is_dir() else stat.S_IFREG
+            if stat.S_IFMT(unix_mode) not in (0, expected):
+                raise ValueError(f"Unsafe archive entry type (link or special file): {member.filename}")
             if member.is_dir():
                 dest.mkdir(parents=True, exist_ok=True)
                 continue
@@ -300,7 +291,7 @@ def _extract_zip_safe(src: Path, root: Path, job: Job) -> tuple[Path, int]:
             with zf.open(member, "r") as src_fp:
                 fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
                 with os.fdopen(fd, "wb") as dst_fp:
-                    shutil.copyfileobj(src_fp, dst_fp, length=65536)
+                    _copy_extracted_file(src_fp, dst_fp, job)
             extracted += 1
         return root, extracted
 
@@ -313,8 +304,8 @@ def _extract_tar_safe(src: Path, root: Path, job: Job) -> tuple[Path, int]:
         targets = []
         for m in members:
             dest = _validate_member_path(m.name, root)
-            if m.issym() or m.islnk():
-                _check_link_target(dest, m.linkname, root)
+            if not (m.isdir() or m.isfile()):
+                raise ValueError(f"Unsafe archive entry type (link or special file): {m.name}")
             targets.append((m, dest))
         _check_free_space(root.parent, total_bytes)
         root.mkdir(parents=True, exist_ok=True)
@@ -325,20 +316,24 @@ def _extract_tar_safe(src: Path, root: Path, job: Job) -> tuple[Path, int]:
             if member.isdir():
                 dest.mkdir(parents=True, exist_ok=True)
                 continue
-            if member.issym() or member.islnk() or not member.isfile():
-                continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists() or dest.is_symlink():
                 raise ValueError(f"Refusing to overwrite existing file during extract: {dest}")
             src_fp = tf.extractfile(member)
             if src_fp is None:
-                continue
+                raise ValueError(f"Invalid archive file entry: {member.name}")
             with src_fp:
                 fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
                 with os.fdopen(fd, "wb") as dst_fp:
-                    shutil.copyfileobj(src_fp, dst_fp, length=65536)
+                    _copy_extracted_file(src_fp, dst_fp, job)
             extracted += 1
         return root, extracted
+
+
+def _copy_extracted_file(src, dest, job: Job) -> None:
+    while chunk := src.read(1024 * 1024):
+        job.check()
+        dest.write(chunk)
 
 
 def _extract_external_safe(src: Path, kind: str, root: Path, job: Job) -> tuple[Path, int]:
@@ -348,56 +343,48 @@ def _extract_external_safe(src: Path, kind: str, root: Path, job: Job) -> tuple[
     total_bytes = sum(e.size for e in entries if not e.is_dir)
     _check_zip_bomb(src.stat().st_size, total_bytes, len(entries))
     _check_free_space(root.parent, total_bytes)
-    with tempfile.TemporaryDirectory(prefix=".ame-extract-", dir=root.parent) as tmp_dir:
-        tmp_root = Path(tmp_dir)
-        if kind == "tar.zst":
-            if bsdtar := shutil.which("bsdtar"):
-                _run_tool([bsdtar, "-xf", str(src), "-C", str(tmp_root)], "bsdtar", "libarchive", job,
-                          ro_paths=(src,), rw_dirs=(tmp_root,))
-            elif (tar_bin := shutil.which("tar")) and shutil.which("zstd"):
-                _run_tool([tar_bin, "--zstd", "-xf", str(src), "-C", str(tmp_root)], "tar", "tar + zstd", job,
-                          ro_paths=(src,), rw_dirs=(tmp_root,))
+    root.mkdir(mode=0o700)
+    if kind == "rar" and (unrar := system_tool("unrar")):
+        _run_tool([unrar, "x", "-y", "--", str(src), f"{root}/"], "unrar", "unrar", job,
+                  ro_paths=(src,), rw_dirs=(root,))
+    elif kind == "7z" and (sevenz := system_tool("7z")):
+        _run_tool([sevenz, "x", "-y", f"-o{root}", "--", str(src)], "7z", "7zip", job,
+                  ro_paths=(src,), rw_dirs=(root,))
+    elif bsdtar := system_tool("bsdtar"):
+        _run_tool([bsdtar, "-xf", str(src), "-C", str(root)], "bsdtar", "libarchive", job,
+                  ro_paths=(src,), rw_dirs=(root,))
+    elif kind == "tar.zst" and (tar_bin := system_tool("tar")) and system_tool("zstd"):
+        _run_tool([tar_bin, "--zstd", "-xf", str(src), "-C", str(root)], "tar", "tar + zstd", job,
+                  ro_paths=(src,), rw_dirs=(root,))
+    elif kind == "rar" and (sevenz := system_tool("7z")):
+        _run_tool([sevenz, "x", "-y", f"-o{root}", "--", str(src)], "7z", "7zip", job,
+                  ro_paths=(src,), rw_dirs=(root,))
+    else:
+        raise ValueError(f"No supported extractor for .{kind} archives.")
+
+    extracted_count = member_count = total_bytes = 0
+    archive_size = src.stat().st_size
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        current.chmod(0o700)
+        for item in current.iterdir():
+            job.check()
+            relative = item.relative_to(root)
+            if _validate_member_path(relative.as_posix(), root) != item:
+                raise ValueError(f"Invalid extracted archive entry: {relative}")
+            info = item.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(item)
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                total_bytes += info.st_size
+                extracted_count += 1
+                item.chmod(0o600 | (info.st_mode & 0o100))
             else:
-                raise ValueError("Extracting .tar.zst requires bsdtar (libarchive) or tar + zstd.")
-        elif kind == "7z":
-            if sevenz := shutil.which("7z"):
-                _run_tool([sevenz, "x", "-y", f"-o{tmp_root}", "--", str(src)], "7z", "p7zip", job,
-                          ro_paths=(src,), rw_dirs=(tmp_root,))
-            elif bsdtar := shutil.which("bsdtar"):
-                _run_tool([bsdtar, "-xf", str(src), "-C", str(tmp_root)], "bsdtar", "libarchive", job,
-                          ro_paths=(src,), rw_dirs=(tmp_root,))
-            else:
-                raise ValueError("Extracting .7z archives requires 7z (p7zip) or bsdtar (libarchive).")
-        elif kind == "rar":
-            if unrar := shutil.which("unrar"):
-                _run_tool([unrar, "x", "-y", "--", str(src), f"{tmp_root}/"], "unrar", "unrar", job,
-                          ro_paths=(src,), rw_dirs=(tmp_root,))
-            elif bsdtar := shutil.which("bsdtar"):
-                _run_tool([bsdtar, "-xf", str(src), "-C", str(tmp_root)], "bsdtar", "libarchive", job,
-                          ro_paths=(src,), rw_dirs=(tmp_root,))
-            elif sevenz := shutil.which("7z"):
-                _run_tool([sevenz, "x", "-y", f"-o{tmp_root}", "--", str(src)], "7z", "p7zip", job,
-                          ro_paths=(src,), rw_dirs=(tmp_root,))
-            else:
-                raise ValueError("Extracting .rar archives requires unrar, bsdtar (libarchive), or 7z (p7zip).")
-        # Verify no extracted symlink/entry escaped tmp_root before moving into place.
-        extracted_count = 0
-        for current, dirs, files in os.walk(tmp_root, followlinks=False):
-            for name in (*dirs, *files):
-                item = Path(current) / name
-                if item.is_symlink():
-                    target = os.readlink(item)
-                    if os.path.isabs(target) or not _is_within(item.parent / target, tmp_root):
-                        raise ValueError(f"Archive link escapes extraction root: {name} -> {target}")
-                elif item.is_file():
-                    extracted_count += 1
-        root.mkdir(parents=True, exist_ok=True)
-        for child in list(tmp_root.iterdir()):
-            dest = root / child.name
-            if dest.exists() or dest.is_symlink():
-                raise ValueError(f"Refusing to overwrite existing path during extract: {dest}")
-            shutil.move(str(child), str(dest))
-        return root, extracted_count
+                raise ValueError(f"Unsafe extracted archive entry: {relative}")
+            member_count += 1
+            _check_zip_bomb(archive_size, total_bytes, member_count)
+    return root, extracted_count
 
 
 def extract_archive(
@@ -412,12 +399,26 @@ def extract_archive(
     src = require_regular_file(Path(archive), "archive file")
     dest_parent = require_output_dir(Path(destination_dir))
     kind = _archive_kind(src)
-    target = _unique_extract_dir(dest_parent, _archive_stem(src)) if subfolder else dest_parent
-    if kind == "zip":
-        return _extract_zip_safe(src, target, job)
-    if kind in ("tar", "tar.gz", "tar.xz", "tar.bz2"):
-        return _extract_tar_safe(src, target, job)
-    return _extract_external_safe(src, kind, target, job)
+    with staging_directory(dest_parent, ".ame-extract-") as stage:
+        root = stage / "contents"
+        if kind == "zip":
+            _, count = _extract_zip_safe(src, root, job)
+        elif kind in ("tar", "tar.gz", "tar.xz", "tar.bz2"):
+            _, count = _extract_tar_safe(src, root, job)
+        else:
+            _, count = _extract_external_safe(src, kind, root, job)
+        if subfolder:
+            target = _unique_extract_dir(dest_parent, _archive_stem(src))
+            job.check()
+            return publish_new(root, target, directory=True), count
+        entries = list(root.iterdir())
+        if len(entries) > 1:
+            raise ValueError("Archives with multiple top-level entries require an extraction subfolder.")
+        job.check()
+        if entries:
+            entry = entries[0]
+            publish_new(entry, dest_parent / entry.name, directory=entry.is_dir())
+        return dest_parent, count
 
 
 def _archive_members(sources: list[Path] | tuple[Path, ...], skip_dev_caches: bool, job: Job):
@@ -488,6 +489,19 @@ def create_archive(
         raise ValueError(f"Unsupported archive format '{fmt}'. Choose one of: {', '.join(CREATE_FORMATS)}.")
     out = ensure_new_output(Path(output))
     items = _archive_members(sources, skip_dev_caches, job)
+    if fmt == "tar.zst":
+        with staging_directory(out.parent, prefix=".ame-tar-") as stage:
+            tar_temp = stage / "archive.tar"
+            staged_zst = stage / "archive.tar.zst"
+            with tarfile.open(tar_temp, "w") as tf:
+                for index, (path, arcname) in enumerate(items):
+                    job.check()
+                    job.step(index, len(items), path)
+                    tf.add(path, arcname=arcname, recursive=False)
+            zstd = _require_tool("zstd", "zstd")
+            _run_tool([zstd, "-f", "-q", "-o", str(staged_zst), "--", str(tar_temp)], "zstd", "zstd", job,
+                      ro_paths=(tar_temp,), rw_dirs=(stage,))
+            return publish_parsed_file(staged_zst, stage, out, job)
     suffix = f".{fmt}"
     temp_path = make_temp_path(out.parent, suffix)
     try:
@@ -497,25 +511,12 @@ def create_archive(
                     job.check()
                     job.step(index, len(items), path)
                     zf.write(path, arcname=arcname)
-        elif fmt == "tar.gz":
+        else:
             with tarfile.open(temp_path, "w:gz") as tf:
                 for index, (path, arcname) in enumerate(items):
                     job.check()
                     job.step(index, len(items), path)
                     tf.add(path, arcname=arcname, recursive=False)
-        else:
-            tar_temp = make_temp_path(out.parent, ".tar")
-            try:
-                with tarfile.open(tar_temp, "w") as tf:
-                    for index, (path, arcname) in enumerate(items):
-                        job.check()
-                        job.step(index, len(items), path)
-                        tf.add(path, arcname=arcname, recursive=False)
-                zstd = _require_tool("zstd", "zstd")
-                _run_tool([zstd, "-f", "-q", "-o", str(temp_path), "--", str(tar_temp)], "zstd", "zstd", job,
-                          ro_paths=(tar_temp,), rw_dirs=(out.parent,))
-            finally:
-                tar_temp.unlink(missing_ok=True)
         return publish_new(temp_path, out)
     finally:
         temp_path.unlink(missing_ok=True)

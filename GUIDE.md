@@ -1,19 +1,18 @@
 # Ame Toolkit Technical Guide
 
-Ame Toolkit `v2.2.0` is a native Linux desktop workbench (`GTK 4 / libadwaita`) paired with a display-free Python CLI (`ame`). All operations run locally and offline.
+Ame Toolkit `v2.2.1` is a native Linux desktop workbench (`GTK 4 / libadwaita`) paired with a display-free Python CLI (`ame`). All operations run locally and offline.
 
 ## Requirements
 
-- **Core:** Python 3.11+, `python-gobject`, `gtk4` (>= 4.10), `libadwaita` (>= 1.7), `util-linux`.
+- **Core:** Python 3.11+, `python-gobject`, `gtk4` (>= 4.10), `libadwaita` (>= 1.7), `util-linux`, `bubblewrap`.
 - **Optional host dependencies** (each tool shows an actionable notice when missing):
-  - `bubblewrap`: optional `bwrap` subprocess sandboxing for external parsers
   - `poppler`: `pdfunite`, `pdfseparate`, `pdftotext`, `pdftoppm`, `pdfimages`
   - `ghostscript`: PDF compression, rotation, and fallback protect/unlock
   - `qpdf`: AES-256 PDF protection and stdin-password decryption
   - `python-pillow`: image convert/resize/EXIF strip and images-to-PDF
   - `libreoffice-fresh` (or `libreoffice-still`): Office to PDF and fallback PDF to Word
   - `pdf2docx` (optional Python package): higher-fidelity PDF to Word conversion
-  - `libarchive`, `p7zip`, `unrar`, `zstd`: `.tar.zst`, `.7z`, and `.rar` archive support
+  - `libarchive`, `7zip`, `unrar`, `zstd`: `.tar.zst`, `.7z`, and `.rar` archive support
   - `ffmpeg` and `ffprobe`: video frame extraction, audio extraction, video trim/compress, and video-to-GIF export
   - `git`: local repository status in **Projects**
   - `systemd`: read-only service status in **Services**
@@ -163,13 +162,13 @@ Frame extraction also supports `--width` and `--height` together, `--stretch`, `
 
 ## Portable AppImage
 
-When running the portable AppImage, allow it to execute (`chmod +x Ame-Toolkit-*.AppImage`) and launch it normally. Host optional binaries (`ffmpeg`, `libreoffice`, `bwrap`, etc.) are detected from the system `PATH` if installed.
+When running the portable AppImage, allow it to execute (`chmod +x Ame-Toolkit-*.AppImage`) and launch it normally. Host binaries (`bwrap`, `ffmpeg`, `libreoffice`, etc.) are resolved only from root-owned system directories (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) rather than arbitrary `PATH` entries.
 
 ## Architecture & Safety Decisions
 
 - **Display-free stdlib core (`src/ame_toolkit/core/`):** Every core module avoids GTK imports so unit tests, automation, and the `ame` CLI run cleanly headless without X11 or Wayland.
 - **Lazy GTK page loading:** `Window` instantiates only **Home** at launch (`~170 ms` startup) and constructs each remaining page on first navigation via `_LazyPages`, keeping idle memory and startup time low.
-- **Optional Bubblewrap (`bwrap`) sandboxing (`core/sandbox.py`):** External parsers (`gs`, `soffice`, `ffmpeg`, `pdftoppm`, `pdftotext`, `pdfimages`, `pdfunite`, `pdfseparate`, `bsdtar`, `7z`, `unrar`, `qpdf`) run inside a namespace-isolated `bwrap` sandbox (`--unshare-all --cap-drop ALL --die-with-parent`, read-only inputs, single read-write temp dir, no network) when usable, and transparently fall back to direct execution in restricted environments (containers, Flatpak, or missing `bwrap`).
+- **Required Bubblewrap (`bwrap`) sandboxing (`core/sandbox.py`):** External parsers (`gs`, `soffice`, `ffmpeg`, `ffprobe`, `pdftoppm`, `pdftotext`, `pdfimages`, `pdfunite`, `pdfseparate`, `bsdtar`, `7z`, `unrar`, `tar`, `zstd`, `qpdf`) run inside a namespace-isolated `bwrap` sandbox (`--unshare-all --unshare-user --unshare-net --cap-drop ALL --clearenv --disable-userns --die-with-parent`, read-only inputs, private `0o700` staging directory, disposable `/tmp` `HOME`, no network). If `bwrap` is missing or unprivileged user namespaces are unavailable, execution fails closed with an actionable error instead of falling back to unsandboxed execution.
 - **Isolated LibreOffice profiles:** Office conversions pass `-env:UserInstallation=file://<temp_profile>` so headless `soffice` never deadlocks against an open LibreOffice window.
 - **Non-overwriting atomic publishing:** Outputs never overwrite existing files or symlinks. Files are written to temporary files on the destination filesystem (mode `0o644` masked by umask) and published via `renameat2(RENAME_NOREPLACE)` on an `O_DIRECTORY | O_NOFOLLOW` parent file descriptor (with `os.link` fallback on unsupported filesystems), working reliably on ext4, btrfs, FAT32, and exFAT.
 - **Secret and protocol hygiene:** PDF passwords never appear in process `argv` (`qpdf --password-file=-` via stdin or `0o600` temporary `@argfile` deleted in `finally`). FFmpeg always runs with `-nostdin -protocol_whitelist file,pipe`.

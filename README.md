@@ -1,6 +1,6 @@
 # Linux Desktop Toolkit
 
-[![Version](https://img.shields.io/badge/version-2.2.0-blue)](GUIDE.md)
+[![Version](https://img.shields.io/badge/version-2.2.1-blue)](GUIDE.md)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)](GUIDE.md)
 [![AppImage](https://img.shields.io/badge/format-AppImage-555555)](GUIDE.md#portable-appimage)
@@ -60,8 +60,8 @@ Download the AppImage, right-click it → **Properties** → turn on **Allow exe
 Or run it from a terminal:
 
 ```bash
-chmod +x Ame-Toolkit-2.2.0-x86_64.AppImage
-./Ame-Toolkit-2.2.0-x86_64.AppImage
+chmod +x Ame-Toolkit-2.2.1-x86_64.AppImage
+./Ame-Toolkit-2.2.1-x86_64.AppImage
 ```
 
 If FUSE isn't installed on your system, add `--appimage-extract-and-run` before any command-line arguments.
@@ -69,7 +69,7 @@ If FUSE isn't installed on your system, add `--appimage-extract-and-run` before 
 ### Arch Linux
 
 ```bash
-sudo pacman -U ./ame-toolkit-2.2.0-1-any.pkg.tar.zst
+sudo pacman -U ./ame-toolkit-2.2.1-1-any.pkg.tar.zst
 ```
 
 ### Run from source

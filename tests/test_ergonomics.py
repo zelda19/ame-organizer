@@ -104,6 +104,28 @@ class ErgonomicsTests(Sandbox):
                     Path("/tmp/First File.pdf"), Path("-second.pdf"), remote,
                 ))
 
+    def test_desktop_launcher_advertises_supported_archive_and_video_types(self):
+        from gi.repository import Gio, GLib
+
+        app_id = "io.github.zelda19.AmeToolkit"
+        desktop = Path(__file__).resolve().parents[1] / "data" / f"{app_id}.desktop"
+        entry = GLib.KeyFile()
+        entry.load_from_file(str(desktop), GLib.KeyFileFlags.NONE)
+        self.assertEqual(entry.get_string("Desktop Entry", "Exec"), "ame --open %U")
+        self.assertEqual(entry.get_string("Desktop Entry", "Icon"), app_id)
+        mime_types = {
+            Gio.content_type_from_mime_type(mime)
+            for mime in entry.get_string_list("Desktop Entry", "MimeType")
+        }
+        for mime in (
+            "application/pdf", "application/zip", "application/vnd.rar",
+            "application/x-compressed-tar", "application/x-xz-compressed-tar",
+            "application/x-bzip2-compressed-tar", "application/x-zstd-compressed-tar",
+            "video/mp4", "video/x-matroska", "video/quicktime", "video/webm", "video/x-msvideo",
+        ):
+            with self.subTest(mime=mime):
+                self.assertIn(Gio.content_type_from_mime_type(mime), mime_types)
+
     def test_application_open_preserves_native_file_list(self):
         from ame_toolkit.gui import Application, Gio
 

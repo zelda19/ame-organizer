@@ -1,21 +1,21 @@
 from pathlib import Path
-import shutil
 
 from .jobs import Job
 from .pdftools import (
     _require_tool,
     _run_tool,
     ensure_new_output,
-    make_temp_path,
-    publish_new,
+    publish_parsed_file,
     require_regular_file,
+    staging_directory,
 )
+from .sandbox import system_tool
 
 AUDIO_FORMATS = ("mp3", "wav")
 
 
 def check_media_tools() -> bool:
-    return shutil.which("ffmpeg") is not None
+    return system_tool("ffmpeg") is not None
 
 
 def _time_args(start: str | None, end: str | None, duration: str | None = None) -> list[str]:
@@ -44,13 +44,13 @@ def extract_audio(
     src = require_regular_file(Path(source), "video file")
     out = ensure_new_output(Path(output))
     ffmpeg = _require_tool("ffmpeg", "ffmpeg")
-    temp_path = make_temp_path(out.parent, f".{key}")
     codec_args = (
         ["-vn", "-acodec", "libmp3lame", "-q:a", "2"]
         if key == "mp3"
         else ["-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1"]
     )
-    try:
+    with staging_directory(out.parent, prefix=".ame-media-") as stage:
+        temp_path = stage / f"output.{key}"
         _run_tool(
             [ffmpeg, "-nostdin", "-protocol_whitelist", "file,pipe", "-y", "-hide_banner",
              "-loglevel", "error", "-i", str(src), *codec_args, str(temp_path)],
@@ -59,11 +59,9 @@ def extract_audio(
             job,
             timeout=300,
             ro_paths=(src,),
-            rw_dirs=(out.parent,),
+            rw_dirs=(stage,),
         )
-        return publish_new(temp_path, out)
-    finally:
-        temp_path.unlink(missing_ok=True)
+        return publish_parsed_file(temp_path, stage, out, job)
 
 
 def trim_or_compress_video(
@@ -86,18 +84,16 @@ def trim_or_compress_video(
     out = ensure_new_output(Path(output))
     ffmpeg = _require_tool("ffmpeg", "ffmpeg")
     before = src.stat().st_size
-    temp_path = make_temp_path(out.parent, ".mp4")
-    cmd = [ffmpeg, "-nostdin", "-protocol_whitelist", "file,pipe", "-y", "-hide_banner",
-           "-loglevel", "error", "-i", str(src)]
-    cmd.extend(_time_args(start, end))
-    if max_height is not None:
-        cmd.extend(["-vf", f"scale=-2:'min({max_height},ih)'"])
-    cmd.extend(["-c:v", "libx264", "-crf", str(crf), "-preset", "fast", "-c:a", "aac", str(temp_path)])
-    try:
-        _run_tool(cmd, "ffmpeg", "ffmpeg", job, timeout=600, ro_paths=(src,), rw_dirs=(out.parent,))
-        publish_new(temp_path, out)
-    finally:
-        temp_path.unlink(missing_ok=True)
+    with staging_directory(out.parent, prefix=".ame-media-") as stage:
+        temp_path = stage / "output.mp4"
+        cmd = [ffmpeg, "-nostdin", "-protocol_whitelist", "file,pipe", "-y", "-hide_banner",
+               "-loglevel", "error", "-i", str(src)]
+        cmd.extend(_time_args(start, end))
+        if max_height is not None:
+            cmd.extend(["-vf", f"scale=-2:'min({max_height},ih)'"])
+        cmd.extend(["-c:v", "libx264", "-crf", str(crf), "-preset", "fast", "-c:a", "aac", str(temp_path)])
+        _run_tool(cmd, "ffmpeg", "ffmpeg", job, timeout=600, ro_paths=(src,), rw_dirs=(stage,))
+        publish_parsed_file(temp_path, stage, out, job)
     return out, before, out.stat().st_size
 
 
@@ -122,9 +118,9 @@ def video_to_gif(
     ffmpeg = _require_tool("ffmpeg", "ffmpeg")
     timing = _time_args(start, None, duration)
     vf_base = f"fps={fps},scale={width}:-1:flags=lanczos"
-    palette = make_temp_path(out.parent, ".png")
-    temp_gif = make_temp_path(out.parent, ".gif")
-    try:
+    with staging_directory(out.parent, prefix=".ame-media-") as stage:
+        palette = stage / "palette.png"
+        temp_gif = stage / "output.gif"
         _run_tool(
             [ffmpeg, "-nostdin", "-protocol_whitelist", "file,pipe", "-y", "-hide_banner",
              "-loglevel", "error", *timing, "-i", str(src),
@@ -134,7 +130,7 @@ def video_to_gif(
             job,
             timeout=300,
             ro_paths=(src,),
-            rw_dirs=(out.parent,),
+            rw_dirs=(stage,),
         )
         _run_tool(
             [ffmpeg, "-nostdin", "-protocol_whitelist", "file,pipe", "-y", "-hide_banner",
@@ -145,9 +141,6 @@ def video_to_gif(
             job,
             timeout=300,
             ro_paths=(src, palette),
-            rw_dirs=(out.parent,),
+            rw_dirs=(stage,),
         )
-        return publish_new(temp_gif, out)
-    finally:
-        palette.unlink(missing_ok=True)
-        temp_gif.unlink(missing_ok=True)
+        return publish_parsed_file(temp_gif, stage, out, job)

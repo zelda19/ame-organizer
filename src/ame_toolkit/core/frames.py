@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from .jobs import Job
-from .pdftools import _require_tool, _run_tool, publish_new, require_output_dir, require_regular_file
+from .pdftools import OutputExists, _require_tool, _run_tool, publish_new, require_output_dir, require_regular_file
 
 
 VIDEO_EXTENSIONS = frozenset((".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"))
@@ -319,7 +319,7 @@ def _publish_frame(temporary, output, prefix, ext):
     while True:
         try:
             return publish_new(temporary, destination)
-        except ValueError:
+        except OutputExists:
             destination = output / f"{prefix}-{index}.{ext}"
             index += 1
 
@@ -373,7 +373,7 @@ def extract_frames(source: Path, directory: Path, options: FrameOptions = FrameO
                      "-vf", ",".join(filters), "-fps_mode", "passthrough", "-threads", "2", *_codec(options),
                      *(["-frames:v", "1"] if options.single else []), "-progress", "pipe:1", "-start_number", "1",
                      "-f", "image2", str(stage).replace("%", "%%") + f"/%09d.{options.fmt}"],
-                    "ffmpeg", "ffmpeg", job, timeout=None, ro_paths=(src,), rw_dirs=(stage,),
+                    "ffmpeg", "ffmpeg", job, timeout=3600, ro_paths=(src,), rw_dirs=(stage,),
                     stdout_file=feed, stderr_file=log, poll=poll,
                 )
             finally:
@@ -487,7 +487,7 @@ def build_frame_index(info: VideoInfo, directory: Path, job: Job) -> FrameIndex:
             [ffprobe, "-v", "error", *_DEMUX, "-select_streams", str(info.stream),
              "-show_entries", "frame=pts_time,best_effort_timestamp_time",
              "-of", "compact=p=1:nk=0", str(info.path)],
-            "ffprobe", "ffmpeg", job, timeout=None, ro_paths=(info.path,),
+            "ffprobe", "ffmpeg", job, timeout=3600, ro_paths=(info.path,),
             stdout_file=handle, stderr_file=errors, poll=poll,
         )
     info.check_source()

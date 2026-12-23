@@ -1,9 +1,8 @@
 from dataclasses import dataclass
-import json
 import os
 from pathlib import Path
-import tempfile
 
+from .core._private_state import read_json, write_json
 from .core.backup import DestinationId
 from .registry import DEFAULT_PINNED, MAX_RECENT_TOOLS, VALID_RECENT_IDS, VALID_TOOL_IDS
 
@@ -29,7 +28,7 @@ def config_file() -> Path:
 
 def load() -> Settings:
     try:
-        values = json.loads(config_file().read_text(encoding="utf-8"))
+        values = read_json(config_file())
     except FileNotFoundError:
         return Settings()
     if not isinstance(values, dict) or values.get("appearance", "system") not in ("system", "light", "dark"):
@@ -80,8 +79,6 @@ def load() -> Settings:
 
 
 def save(settings: Settings):
-    target = config_file()
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     data = {
         "organizer_folder": str(settings.organizer_folder) if settings.organizer_folder else None,
         "backup_destination": str(settings.backup_destination) if settings.backup_destination else None,
@@ -97,12 +94,4 @@ def save(settings: Settings):
         data["job_ghost_applied_days"] = settings.job_ghost_applied_days
     if settings.job_ghost_interview_days != 10:
         data["job_ghost_interview_days"] = settings.job_ghost_interview_days
-    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False, mode="w", encoding="utf-8") as tmp:
-        path = Path(tmp.name)
-        try:
-            json.dump(data, tmp, indent=2)
-            tmp.write("\n")
-            tmp.close()
-            path.replace(target)
-        finally:
-            path.unlink(missing_ok=True)
+    write_json(config_file(), data)
